@@ -1,0 +1,10 @@
+id = "master"
+status = "stable"
+fixture = "tests/snapshots/amd/rx9070"
+capabilities = [
+  "page.hardware-info",
+  "page.overclocking",
+  "page.thermals",
+  "page.software-info",
+  "page.display-info",
+]
