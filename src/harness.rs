@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -79,7 +78,6 @@ impl LactHarness {
                 "--allow-live-daemon cannot be combined with a sysfs fixture"
             );
         } else {
-            ensure_no_live_daemon()?;
             ensure!(
                 options.fixture.as_ref().is_some_and(|path| path.is_dir()),
                 "safe mode requires an existing read-only sysfs fixture"
@@ -250,27 +248,6 @@ impl LactHarness {
             .map_err(|_| anyhow::anyhow!("LACT session still has outstanding references"))?;
         session.kill().await.context("could not stop LACT session")
     }
-}
-
-fn ensure_no_live_daemon() -> anyhow::Result<()> {
-    let uid = fs::metadata("/proc/self")
-        .context("could not determine current uid from /proc/self")?
-        .uid();
-    let sockets = [
-        PathBuf::from("/run/lactd.sock"),
-        PathBuf::from(format!("/run/user/{uid}/lactd.sock")),
-    ];
-    let visible: Vec<_> = sockets
-        .into_iter()
-        .filter(|path| path.exists())
-        .map(|path| path.display().to_string())
-        .collect();
-    ensure!(
-        visible.is_empty(),
-        "refusing fixture run while host LACT daemon socket is visible: {}. Stop the daemon for an isolated fixture run, or explicitly pass --allow-live-daemon",
-        visible.join(", ")
-    );
-    Ok(())
 }
 
 fn create_run_dir(base: &Path, scenario: &str) -> anyhow::Result<PathBuf> {

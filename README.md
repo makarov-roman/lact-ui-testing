@@ -8,13 +8,17 @@ that needs to explore a live session one action at a time.
 
 ## Safety
 
-Fixture mode is the default. It uses LACT's read-only AMD sysfs snapshots and
-refuses to launch if `/run/lactd.sock` or the current user's
-`/run/user/<uid>/lactd.sock` exists. This prevents a UI test from silently
-connecting to the host daemon and changing real GPU settings.
+Fixture mode is the default. It sets `_LACT_DRM_SYSFS_PATH` to a read-only AMD
+sysfs snapshot. LACT starts an embedded daemon when this variable is set,
+bypassing the host daemon even when its socket exists. The host service and
+socket can stay running.
 
-Stop the LACT daemon before a fixture run. Use `--allow-live-daemon` only when
-you deliberately want hardware integration; that flag disables the fixture.
+This requires a LACT version that selects the embedded daemon when
+`_LACT_DRM_SYSFS_PATH` is set. Older versions may connect to the host daemon;
+stop its service and socket before testing those versions with fixtures.
+
+Use `--allow-live-daemon` for hardware integration; that flag disables the
+fixture and allows LACT to connect to the host daemon.
 
 ## Build
 

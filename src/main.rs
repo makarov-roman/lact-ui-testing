@@ -54,8 +54,7 @@ struct RunArgs {
     #[arg(long)]
     fixture: Option<PathBuf>,
 
-    /// Allow LACT to connect to an existing host daemon. Without this flag,
-    /// visible daemon sockets make the run fail before LACT is launched.
+    /// Connect to the host daemon instead of using an embedded daemon with a sysfs fixture.
     #[arg(long)]
     allow_live_daemon: bool,
 
