@@ -1,4 +1,4 @@
-use std::fmt::Write;
+use std::fmt::{self, Write};
 
 use anyhow::{Context, bail};
 use schemars::{JsonSchema, schema_for};
@@ -33,6 +33,8 @@ pub enum Step {
     Stats(Value),
     /// Save a PNG of the window: `screenshot: popover`
     Screenshot(String),
+    /// Record a video until the end of the command: `record: popover`
+    Record(String),
     /// Save the accessibility tree as XML, to find selectors: `tree: popover`
     Tree(String),
 }
@@ -42,6 +44,20 @@ pub enum Step {
 pub enum Target {
     Point([f64; 2]),
     XPath(String),
+}
+
+impl fmt::Display for Step {
+    /// The same way as it is written, e.g. `page: Overclocking`
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let step = serde_json::to_value(self).map_err(|_| fmt::Error)?;
+        for (name, value) in step.as_object().into_iter().flatten() {
+            match value {
+                Value::String(text) => write!(f, "{name}: {text}")?,
+                value => write!(f, "{name}: {value}")?,
+            }
+        }
+        Ok(())
+    }
 }
 
 /// YAML reads `type: 2400` as a number. Others than integers may not look the same afterwards.

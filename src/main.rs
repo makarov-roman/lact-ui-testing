@@ -4,6 +4,7 @@ mod server;
 mod snapshot;
 mod step;
 mod tree;
+mod video;
 
 use std::{
     fs::{self, DirBuilder, File},
@@ -97,6 +98,9 @@ struct AppArgs {
     /// Use the light color scheme.
     #[arg(long)]
     light: bool,
+    /// Keep the animations, to look at them in a recording.
+    #[arg(long)]
+    animations: bool,
     /// Close the session after this many minutes without a command.
     #[arg(long, default_value_t = 10)]
     idle_minutes: u64,
@@ -153,6 +157,7 @@ pub struct Options {
     pub bin: PathBuf,
     pub size: String,
     pub light: bool,
+    pub animations: bool,
     pub blocks: Option<PathBuf>,
     pub idle_minutes: u64,
 }
@@ -171,6 +176,7 @@ impl Options {
             checkout,
             size: args.size,
             light: args.light,
+            animations: args.animations,
             blocks: args
                 .extra
                 .blocks

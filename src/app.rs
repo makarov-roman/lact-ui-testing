@@ -24,6 +24,7 @@ use crate::{
     snapshot::SnapshotDaemon,
     step::{Step, Target},
     tree,
+    video::Recording,
 };
 
 const SIDEBAR: &str = "//List[ListItem[@name='Hardware Info']]";
@@ -71,6 +72,8 @@ impl From<anyhow::Error> for Failure {
 
 pub struct App {
     session: Arc<Session>,
+    capture: MutterCapture,
+    recording: Option<Recording>,
     dir: PathBuf,
     size: (u32, u32),
     daemon: Option<Arc<SnapshotDaemon>>,
@@ -90,7 +93,7 @@ impl App {
             initial: vec![GSettingEntry::new(
                 "org.gnome.desktop.interface",
                 "enable-animations",
-                "false",
+                if options.animations { "true" } else { "false" },
             )],
         });
         compositor
@@ -134,6 +137,7 @@ impl App {
             ));
         }
 
+        let capture = MutterCapture::new(state.clone());
         let session = Session::start(
             Box::new(compositor),
             Box::new(MutterInput::new(state.clone())),
@@ -161,6 +165,8 @@ impl App {
 
         let app = Self {
             session: Arc::new(session),
+            capture,
+            recording: None,
             dir: dir.to_owned(),
             size,
             daemon,
@@ -248,8 +254,15 @@ impl App {
             step,
             Step::Page(_) | Step::Click(_) | Step::Hover(_) | Step::Key(_) | Step::Type(_)
         );
+        if let Some(recording) = &mut self.recording {
+            recording.add_step(step.to_string());
+        }
         match step {
             Step::Page(name) => self.open_page(name).await?,
+            Step::Record(name) => {
+                self.finish_recording(files).await?;
+                self.start_recording(name).await?;
+            }
             Step::Block(_) | Step::Enter(_) => bail!("a block can't be opened inside of another"),
             Step::Click(target) => self.click(target).await?,
             Step::Hover(target) => {
@@ -547,12 +560,58 @@ impl App {
         Ok(())
     }
 
-    async fn screenshot(&self, name: &str) -> anyhow::Result<PathBuf> {
-        sleep(RENDER_DELAY).await;
-        // An idle window sends no frames. A key press would too, but it closes tooltips.
+    /// An idle window sends no frames. A key press would help too, but it closes tooltips.
+    async fn nudge(&self) -> anyhow::Result<()> {
         for offset in [1.0, -1.0] {
             self.session.pointer_motion_relative(offset, 0.0).await?;
         }
+        Ok(())
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    async fn start_recording(&mut self, name: &str) -> anyhow::Result<()> {
+        // It is used in commands
+        let name = name.replace(|c: char| !c.is_alphanumeric(), "-");
+        let video = self.dir.join(name).with_extension("webm");
+        let mut recording = Recording::start(&self.capture, video).await?;
+        match self.wait_for_first_frame(&mut recording).await {
+            Ok(()) => {
+                self.recording = Some(recording);
+                Ok(())
+            }
+            Err(error) => {
+                recording.cancel(&self.capture).await?;
+                Err(error)
+            }
+        }
+    }
+
+    async fn wait_for_first_frame(&self, recording: &mut Recording) -> anyhow::Result<()> {
+        let deadline = Instant::now() + STEP_TIMEOUT;
+        while !recording.has_begun()? {
+            ensure!(Instant::now() < deadline, "the recording did not begin");
+            self.nudge().await?;
+            sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
+    }
+
+    pub async fn finish_recording(&mut self, files: &mut Vec<PathBuf>) -> anyhow::Result<()> {
+        let Some(recording) = self.recording.take() else {
+            return Ok(());
+        };
+        // So that the video lasts until now
+        self.nudge().await?;
+        sleep(Duration::from_millis(100)).await;
+        recording.finish(&self.capture, files).await
+    }
+
+    async fn screenshot(&self, name: &str) -> anyhow::Result<PathBuf> {
+        sleep(RENDER_DELAY).await;
+        self.nudge().await?;
         let bytes = self.session.take_screenshot().await?;
         let start = bytes
             .windows(4)

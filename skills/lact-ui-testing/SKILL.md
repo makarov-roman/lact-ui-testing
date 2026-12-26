@@ -39,6 +39,20 @@ blocks:
 
 `opens` has to be visible only while the block is open. `lact-ui-testing check-blocks --blocks my.yaml preferences` checks a block and everything below it. The built-in blocks are for LACT master, leave them alone.
 
+## Recording
+
+`record` films everything until the end of the command. Use it instead of several screenshots to check a sequence of steps, live values, or anything that flickers or jumps.
+
+```sh
+lact-ui-testing do <session> 'record: popover' "click: //Label[@name='Extra Clocks']" 'wait: 1000' 'key: Escape' 'wait: 500'
+```
+
+- `popover.1.png`, `popover.2.png` and so on show only the frames in which something changed, with the time and the step that was running. Look at these.
+- `popover.webm` is for the user. To see one frame in full size, run `ffmpeg -ss <time> -i popover.webm -frames:v 1 frame.png`.
+- Add a `wait` after the last step, otherwise the recording ends before the result is visible. Graphs change several times per second, so keep it short there.
+- `block` has to come before `record`, `enter` works in both places.
+- Animations are off unless you start with `--animations`.
+
 ## Data source
 
 - `--snapshot` replays `lact-daemon/src/tests/snapshots`. It can change values while LACT runs with the `stats` step. It can't apply settings. `nvidia/rtx4080` has no NVML data and opens an error dialog.
@@ -52,4 +66,4 @@ blocks:
 - Click by XPath, not by the `bbox` from the tree. GTK leaves out the padding, so those positions are off.
 - Clicking and hovering scrolls to the widget first. Long lists only contain the visible rows, use their search box to reach the others.
 
-A failed step saves `failure.png`, `failure.xml` and `lact.log`, and the session stays open. Animations are off, so don't judge those here.
+A failed step saves `failure.png`, `failure.xml` and `lact.log`, and the session stays open.

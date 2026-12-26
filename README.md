@@ -11,7 +11,7 @@ ln -s "$PWD"/skills/* ~/.claude/skills/
 
 [blocks.yaml](blocks.yaml) is a tree of the pages, dialogs, popovers and windows of LACT, so a session can open them by name, e.g. `block: fan-curve`. `lact-ui-testing check-blocks` finds the ones that no longer work, and [another skill](skills/update-lact-blocks/SKILL.md) updates them for the latest LACT master.
 
-It needs `mutter`, `pipewire`, `wireplumber`, `dbus-run-session`, AT-SPI and GStreamer with its PipeWire plugin.
+It needs `mutter`, `pipewire`, `wireplumber`, `dbus-run-session`, AT-SPI and GStreamer with its PipeWire plugin. Recording also needs `gst-launch-1.0`, the VP8 and WebM plugins of GStreamer, and `ffmpeg`.
 
 ## How it works
 

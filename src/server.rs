@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Context;
+use anyhow::{Context, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
@@ -123,13 +123,10 @@ impl Server {
     async fn run(&mut self, steps: &[Step]) -> anyhow::Result<Value> {
         let blocks = self.load_blocks(steps)?;
         let mut files = Vec::new();
+        let mut output = json!({ "ok": true });
         for step in steps {
             if let Err(failure) = self.run_step(step, blocks.as_ref(), &mut files).await {
-                if let Some(app) = &self.app {
-                    files.extend(app.save_failure().await);
-                }
-                files.push(self.dir.join(LOG));
-                let mut output = json!({
+                output = json!({
                     "ok": false,
                     "failed": failure.step.as_ref().unwrap_or(step),
                 });
@@ -137,11 +134,21 @@ impl Server {
                     output["block"] = json!(block);
                 }
                 output["error"] = json!(format!("{:#}", failure.error));
-                output["files"] = json!(files);
-                return Ok(output);
+                if let Some(app) = &self.app {
+                    files.extend(app.save_failure().await);
+                }
+                files.push(self.dir.join(LOG));
+                break;
             }
         }
-        Ok(json!({ "ok": true, "files": files }))
+        if let Some(app) = &mut self.app
+            && let Err(error) = app.finish_recording(&mut files).await
+        {
+            output["ok"] = json!(false);
+            output["recording_error"] = json!(format!("{error:#}"));
+        }
+        output["files"] = json!(files);
+        Ok(output)
     }
 
     /// They are loaded every time, so they can be edited while the session is open.
@@ -170,6 +177,11 @@ impl Server {
         files: &mut Vec<PathBuf>,
     ) -> Result<(), Failure> {
         if matches!(step, Step::Block(_)) && self.app.as_ref().is_some_and(App::is_touched) {
+            if self.app.as_ref().is_some_and(App::is_recording) {
+                return Err(
+                    anyhow!("`block` relaunches LACT, so `record` has to come after it").into(),
+                );
+            }
             self.restart().await?;
         }
         let app = self
