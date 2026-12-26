@@ -1,5 +1,6 @@
 mod app;
 mod server;
+mod snapshot;
 mod step;
 
 use std::{
@@ -85,6 +86,9 @@ struct StartArgs {
 #[derive(Args)]
 #[group(required = true, multiple = false)]
 struct SourceArgs {
+    /// Replay a daemon test snapshot, e.g. `amd/rx7800xt`. Settings can't be applied.
+    #[arg(long)]
+    snapshot: Option<String>,
     /// Run the embedded daemon on a sysfs fixture, e.g. `amd/rx7800xt`.
     #[arg(long)]
     sysfs: Option<String>,
@@ -96,6 +100,7 @@ struct SourceArgs {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Source {
+    Snapshot(String),
     Sysfs(String),
     Live,
 }
@@ -119,6 +124,10 @@ impl Options {
             .unwrap_or_else(|| checkout.join("target/debug/lact"));
         Ok(Self {
             source: match args.source {
+                SourceArgs {
+                    snapshot: Some(name),
+                    ..
+                } => Source::Snapshot(name),
                 SourceArgs {
                     sysfs: Some(name), ..
                 } => Source::Sysfs(name),

@@ -20,6 +20,7 @@ use waydriver_input_mutter::MutterInput;
 
 use crate::{
     LOG, Options, Source,
+    snapshot::SnapshotDaemon,
     step::{Step, Target},
 };
 
@@ -42,6 +43,8 @@ const CONTROL_ROLES: [&str; 7] = [
 ];
 /// The title above the sidebar, which does not react to the pointer
 const IDLE_POSITION: [f64; 2] = [10.0, 10.0];
+/// The lowest interval that LACT accepts
+const STATS_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// Time for the UI to render the result of the previous step
 const RENDER_DELAY: Duration = Duration::from_millis(250);
 
@@ -49,6 +52,7 @@ pub struct App {
     session: Arc<Session>,
     dir: PathBuf,
     size: (u32, u32),
+    daemon: Option<SnapshotDaemon>,
 }
 
 impl App {
@@ -77,7 +81,7 @@ impl App {
         )?;
 
         // The session discards the error output, which has the panics
-        let args = vec![
+        let mut args = vec![
             "-c".to_owned(),
             r#"log=$1; shift; exec "$@" >>"$log" 2>&1"#.to_owned(),
             "sh".to_owned(),
@@ -85,10 +89,16 @@ impl App {
             options.bin.display().to_string(),
             "gui".to_owned(),
         ];
+        let mut daemon = None;
+        if let Source::Snapshot(name) = &options.source {
+            let daemon = daemon.insert(SnapshotDaemon::start(&options.checkout, name).await?);
+            args.extend(["--tcp-address".to_owned(), daemon.address.to_string()]);
+        }
         let mut extra_env = vec![
             ("GDK_BACKEND".to_owned(), "wayland".to_owned()),
             ("LANG".to_owned(), "C.UTF-8".to_owned()),
             ("LC_ALL".to_owned(), "C.UTF-8".to_owned()),
+            ("NO_COLOR".to_owned(), "1".to_owned()),
             ("RUST_BACKTRACE".to_owned(), "1".to_owned()),
         ];
         if let Source::Sysfs(name) = &options.source {
@@ -129,6 +139,7 @@ impl App {
             session: Arc::new(session),
             dir: dir.to_owned(),
             size,
+            daemon,
         };
         app.wait_until_ready().await?;
         Ok(app)
@@ -183,8 +194,27 @@ impl App {
                     .await?;
             }
             Step::Wait(ms) => sleep(Duration::from_millis(*ms)).await,
+            Step::Stats(changes) => self.update_stats(changes).await?,
             Step::Screenshot(name) => files.push(self.screenshot(name).await?),
             Step::Tree(name) => files.push(self.tree(name).await?),
+        }
+        Ok(())
+    }
+
+    async fn update_stats(&self, changes: &Value) -> anyhow::Result<()> {
+        let log_path = self.dir.join(LOG);
+        let log_length = std::fs::read(&log_path)?.len();
+        self.daemon
+            .as_ref()
+            .context("stats can only be changed with --snapshot")?
+            .update_stats(changes)?;
+        sleep(STATS_POLL_INTERVAL + RENDER_DELAY).await;
+
+        let log = std::fs::read(&log_path)?;
+        let log = String::from_utf8_lossy(&log[log_length..]);
+        if let Some((_, error)) = log.split_once("could not fetch stats: ") {
+            let error = error.lines().next().unwrap_or_default();
+            bail!("LACT can't read the changed stats: {error}");
         }
         Ok(())
     }
@@ -372,6 +402,7 @@ fn write_ui_config((width, height): (u32, u32), light: bool, dir: &Path) -> anyh
     // The compositor maximizes windows that are as large as the screen
     let config = json!({
         "window_size": { "width": width, "height": height },
+        "stats_poll_interval_ms": STATS_POLL_INTERVAL.as_millis() as u64,
         "color_scheme": if light { "Light" } else { "Dark" },
     });
     std::fs::write(dir.join("ui.yaml"), config.to_string())?;

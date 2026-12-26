@@ -23,6 +23,8 @@ pub enum Step {
     Gone(String),
     /// Sleep for some milliseconds: `wait: 500`
     Wait(u64),
+    /// Change the reported stats, `null` removes a value, only with `--snapshot`: `stats: {busy_percent: 97}`
+    Stats(Value),
     /// Save a PNG of the window: `screenshot: popover`
     Screenshot(String),
     /// Save the accessibility tree as XML, to find selectors: `tree: popover`
