@@ -38,7 +38,7 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(5);
 const CONTROL_ROLES: [&str; 7] = [
     "Button",
     "ToggleButton",
-    "CheckBox",
+    "Checkbox",
     "Switch",
     "MenuItem",
     "ListItem",
@@ -180,13 +180,21 @@ impl App {
         kill(self.session).await
     }
 
-    pub fn is_touched(&self) -> bool {
-        self.touched
+    pub async fn needs_relaunch(&self) -> anyhow::Result<bool> {
+        Ok(self.touched || !tree::is_running(&self.session).await?)
+    }
+
+    async fn ensure_running(&self) -> anyhow::Result<()> {
+        ensure!(
+            tree::is_running(&self.session).await?,
+            "LACT has quit, see {LOG}"
+        );
+        Ok(())
     }
 
     /// Opens the blocks one after another, each is the parent of the next one. Skips those that are
     /// open already.
-    pub async fn open(&mut self, path: &[&Block]) -> Result<(), Failure> {
+    pub async fn open(&mut self, path: &[&Block], files: &mut Vec<PathBuf>) -> Result<(), Failure> {
         let remaining = self.skip_open(path).await?;
         for block in remaining {
             let fail = |step: Option<&Step>, error| Failure {
@@ -204,7 +212,7 @@ impl App {
             }
             let opens = Step::Expect(block.opens.clone());
             for step in block.steps.iter().chain([&opens]) {
-                self.run_step(step, &mut Vec::new())
+                self.run_step(step, files)
                     .await
                     .map_err(|error| fail(Some(step), error))?;
             }
@@ -282,7 +290,7 @@ impl App {
             Step::Screenshot(name) => files.push(self.screenshot(name).await?),
             Step::Tree(name) => files.push(self.tree(name).await?),
         }
-        Ok(())
+        self.ensure_running().await
     }
 
     async fn update_stats(&self, changes: &Value) -> anyhow::Result<()> {
@@ -354,6 +362,7 @@ impl App {
     }
 
     async fn find(&self, xpath: &str) -> anyhow::Result<Vec<ElementInfo>> {
+        self.ensure_running().await?;
         let tree = tree::read(&self.session).await?;
         Ok(atspi::evaluate_xpath_detailed(&tree, xpath)?)
     }
@@ -576,7 +585,7 @@ impl App {
         // It is used in commands
         let name = name.replace(|c: char| !c.is_alphanumeric(), "-");
         let video = self.dir.join(name).with_extension("webm");
-        let mut recording = Recording::start(&self.capture, video).await?;
+        let mut recording = Recording::start(&self.capture, video, self.size).await?;
         match self.wait_for_first_frame(&mut recording).await {
             Ok(()) => {
                 self.recording = Some(recording);

@@ -36,14 +36,9 @@ pub async fn serve(dir: &Path) -> anyhow::Result<()> {
     let options = Options::load(dir)?;
     let idle_timeout = Duration::from_secs(options.idle_minutes * 60);
     let mut server = Server {
-        daemon: match &options.source {
-            Source::Snapshot(name) => Some(Arc::new(
-                SnapshotDaemon::start(&options.checkout, name).await?,
-            )),
-            _ => None,
-        },
         options,
         dir: dir.to_owned(),
+        daemon: None,
         app: None,
     };
     server.restart().await?;
@@ -100,13 +95,22 @@ pub async fn send(dir: &Path, request: &Request) -> anyhow::Result<Value> {
 struct Server {
     options: Options,
     dir: PathBuf,
-    /// Outlives LACT, so that the changed stats do too
+    /// Outlives LACT when a block relaunches it, so that the changed stats do too
     daemon: Option<Arc<SnapshotDaemon>>,
     app: Option<App>,
 }
 
 impl Server {
+    /// Also reads the snapshot again.
     async fn restart(&mut self) -> anyhow::Result<()> {
+        if let Source::Snapshot(name) = &self.options.source {
+            let daemon = SnapshotDaemon::start(&self.options.checkout, name).await?;
+            self.daemon = Some(Arc::new(daemon));
+        }
+        self.relaunch().await
+    }
+
+    async fn relaunch(&mut self) -> anyhow::Result<()> {
         self.stop().await?;
         self.app = Some(App::launch(&self.options, &self.dir, self.daemon.clone()).await?);
         Ok(())
@@ -176,13 +180,16 @@ impl Server {
         blocks: Option<&Blocks>,
         files: &mut Vec<PathBuf>,
     ) -> Result<(), Failure> {
-        if matches!(step, Step::Block(_)) && self.app.as_ref().is_some_and(App::is_touched) {
-            if self.app.as_ref().is_some_and(App::is_recording) {
+        if matches!(step, Step::Block(_))
+            && let Some(app) = &self.app
+            && app.needs_relaunch().await?
+        {
+            if app.is_recording() {
                 return Err(
                     anyhow!("`block` relaunches LACT, so `record` has to come after it").into(),
                 );
             }
-            self.restart().await?;
+            self.relaunch().await?;
         }
         let app = self
             .app
@@ -191,7 +198,7 @@ impl Server {
         match step {
             Step::Block(name) | Step::Enter(name) => {
                 let blocks = blocks.context("the blocks are not loaded")?;
-                app.open(&blocks.path(name)?).await
+                app.open(&blocks.path(name)?, files).await
             }
             step => Ok(app.run_step(step, files).await?),
         }

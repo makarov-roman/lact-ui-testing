@@ -1,6 +1,6 @@
 ---
 name: lact-ui-testing
-description: Drive the LACT GUI headlessly to check UI changes. Click through it, take screenshots, and replay GPUs that this machine doesn't have. Use after changing lact-gui, or when asked to look at, test or screenshot LACT.
+description: Drive the LACT GUI headlessly to check UI changes. Click through it, take screenshots, record videos, and replay GPUs that this machine doesn't have. Use after changing lact-gui, or when asked to look at, test, screenshot or record LACT.
 ---
 
 `lact-ui-testing` keeps LACT open in a headless session. Run some steps, look at the result, then decide on the next ones.
@@ -9,7 +9,7 @@ description: Drive the LACT GUI headlessly to check UI changes. Click through it
 cargo build -p lact
 lact-ui-testing start --snapshot amd/rx7800xt 'page: Overclocking' 'screenshot: oc'
 lact-ui-testing do <session> "click: //Label[@name='Extra Clocks']" 'screenshot: popover'
-lact-ui-testing restart <session>   # after a rebuild
+lact-ui-testing restart <session>   # after a rebuild, also resets the stats
 lact-ui-testing stop <session>
 ```
 
@@ -47,8 +47,8 @@ blocks:
 lact-ui-testing do <session> 'record: popover' "click: //Label[@name='Extra Clocks']" 'wait: 1000' 'key: Escape' 'wait: 500'
 ```
 
-- `popover.1.png`, `popover.2.png` and so on show only the frames in which something changed, with the time and the step that was running. Look at these.
-- `popover.webm` is for the user. To see one frame in full size, run `ffmpeg -ss <time> -i popover.webm -frames:v 1 frame.png`.
+- `popover.overview-1.png` and so on show only the frames in which something changed, with the time and the step that was running. Look at these. Very faint changes, up to about 4 of 255 brightness levels, are left out.
+- `popover.webm` is for the user, you can't watch it. To see one frame in full size, run `ffmpeg -y -ss <time> -i <video> -frames:v 1 <session dir>/frame.png`.
 - Add a `wait` after the last step, otherwise the recording ends before the result is visible. Graphs change several times per second, so keep it short there.
 - `block` has to come before `record`, `enter` works in both places.
 - Animations are off unless you start with `--animations`.
@@ -66,4 +66,4 @@ lact-ui-testing do <session> 'record: popover' "click: //Label[@name='Extra Cloc
 - Click by XPath, not by the `bbox` from the tree. GTK leaves out the padding, so those positions are off.
 - Clicking and hovering scrolls to the widget first. Long lists only contain the visible rows, use their search box to reach the others.
 
-A failed step saves `failure.png`, `failure.xml` and `lact.log`, and the session stays open.
+A failed step saves `failure.png`, `failure.xml` and `lact.log`, and the session stays open. If LACT crashed, the panic is in `lact.log`, and `restart` or `block` brings it back.

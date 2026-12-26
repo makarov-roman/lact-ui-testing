@@ -18,12 +18,13 @@ use waydriver_capture_mutter::MutterCapture;
 /// How much a block of 8x8 pixels has to differ. The compression alone causes small differences.
 const CHANGE_THRESHOLD: u32 = 256;
 const COLUMNS: u32 = 3;
-const ROWS: u32 = 3;
 /// Models get larger images scaled down
-const OVERVIEW_WIDTH: u32 = 2100;
+const OVERVIEW_SIZE: (u32, u32) = (2100, 1900);
+const LABEL_HEIGHT: u32 = 28;
 
 pub struct Recording {
     video: PathBuf,
+    size: (u32, u32),
     stream: PipeWireStream,
     recorder: Child,
     /// Which step ran, and when. The first one is the beginning of the video.
@@ -32,7 +33,11 @@ pub struct Recording {
 
 impl Recording {
     /// The video begins when the screen changes for the first time, see `has_begun`.
-    pub async fn start(capture: &MutterCapture, video: PathBuf) -> anyhow::Result<Self> {
+    pub async fn start(
+        capture: &MutterCapture,
+        video: PathBuf,
+        size: (u32, u32),
+    ) -> anyhow::Result<Self> {
         if video.exists() {
             std::fs::remove_file(&video)?;
         }
@@ -40,6 +45,7 @@ impl Recording {
         match spawn_recorder(&stream, &capture.pipewire_socket(), &video) {
             Ok(recorder) => Ok(Self {
                 video,
+                size,
                 stream,
                 recorder,
                 steps: Vec::new(),
@@ -83,7 +89,7 @@ impl Recording {
             .into_iter()
             .map(|(start, step)| (start.duration_since(begin), step))
             .collect();
-        files.extend(overview(&self.video, &steps).await?);
+        files.extend(overview(&self.video, self.size, &steps).await?);
         Ok(())
     }
 
@@ -140,8 +146,16 @@ async fn stop_recorder(recorder: &mut Child) -> anyhow::Result<()> {
 }
 
 /// Saves images with all frames that differ from the one before, with their time and step.
-async fn overview(video: &Path, steps: &[(Duration, String)]) -> anyhow::Result<Vec<PathBuf>> {
-    let page = |page: u32| video.with_extension(format!("{page}.png"));
+async fn overview(
+    video: &Path,
+    (width, height): (u32, u32),
+    steps: &[(Duration, String)],
+) -> anyhow::Result<Vec<PathBuf>> {
+    let frame_width = OVERVIEW_SIZE.0 / COLUMNS;
+    let frame_height = height * frame_width / width + LABEL_HEIGHT;
+    let rows = (OVERVIEW_SIZE.1 / frame_height).max(1);
+
+    let page = |page: u32| video.with_extension(format!("overview-{page}.png"));
     // There may be more pages from an earlier recording with the same name
     for page in (1..).map(page).take_while(|page| page.exists()) {
         std::fs::remove_file(page)?;
@@ -151,8 +165,7 @@ async fn overview(video: &Path, steps: &[(Duration, String)]) -> anyhow::Result<
     let label = |index: usize| video.with_extension(format!("{index}.txt"));
     let mut filter = format!(
         "mpdecimate=hi={CHANGE_THRESHOLD}:lo={CHANGE_THRESHOLD}:frac=1,\
-         scale={}:-2,pad=iw:ih+28:0:28:0x303030,",
-        OVERVIEW_WIDTH / COLUMNS
+         scale={frame_width}:-2,pad=iw:ih+{LABEL_HEIGHT}:0:{LABEL_HEIGHT}:0x303030,"
     );
     for (index, (start, step)) in steps.iter().enumerate() {
         let label = label(index);
@@ -171,14 +184,14 @@ async fn overview(video: &Path, steps: &[(Duration, String)]) -> anyhow::Result<
     write!(
         filter,
         "drawtext=text='%{{pts\\:flt}}':x=8:y=6:fontsize=16:fontcolor=yellow,\
-         tile={COLUMNS}x{ROWS}:padding=6"
+         tile={COLUMNS}x{rows}:padding=6"
     )?;
 
     let output = Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-i"])
         .arg(video)
         .args(["-vf", &filter, "-fps_mode", "passthrough"])
-        .arg(video.with_extension("%d.png"))
+        .arg(video.with_extension("overview-%d.png"))
         .output()
         .await
         .context("could not run ffmpeg")?;

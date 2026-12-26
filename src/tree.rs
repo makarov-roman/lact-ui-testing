@@ -4,7 +4,7 @@ use std::pin::Pin;
 
 use anyhow::Context;
 use waydriver::{Session, atspi};
-use zbus::Connection;
+use zbus::{Connection, fdo::DBusProxy, names::BusName};
 
 /// waydriver reads the children of the first 21 levels only, LACT nests its widgets deeper.
 const INDENT_OF_LAST_LEVEL: &str = "\n                                          <";
@@ -14,6 +14,15 @@ pub fn connection(session: &Session) -> anyhow::Result<&Connection> {
         .a11y_connection
         .as_ref()
         .context("the session has no accessibility connection")
+}
+
+/// Reading the tree of an application that has quit looks like an empty one.
+pub async fn is_running(session: &Session) -> anyhow::Result<bool> {
+    let name = BusName::try_from(session.app_bus_name.as_str())?;
+    Ok(DBusProxy::new(connection(session)?)
+        .await?
+        .name_has_owner(name)
+        .await?)
 }
 
 pub async fn read(session: &Session) -> anyhow::Result<String> {

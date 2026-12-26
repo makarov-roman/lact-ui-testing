@@ -301,12 +301,15 @@ async fn check_blocks(options: &Options, names: &[String]) -> anyhow::Result<Val
             ..options.clone()
         };
         let mut steps = Vec::new();
-        if let [.., parent, block] = blocks.path(&name)?.as_slice() {
-            // Otherwise `opens` would match too much
-            steps.extend([
-                Step::Block(parent.name.clone()),
-                Step::Gone(block.opens.clone()),
-            ]);
+        let path = blocks.path(&name)?;
+        if let [.., parent, _] = path.as_slice() {
+            steps.push(Step::Block(parent.name.clone()));
+        }
+        // Otherwise `opens` would match too much. A page can be the one that is open at the start.
+        if let Some(block) = path.last()
+            && !matches!(block.steps.as_slice(), [Step::Page(_)])
+        {
+            steps.push(Step::Gone(block.opens.clone()));
         }
         steps.extend([Step::Enter(name.clone()), Step::Screenshot(name.clone())]);
         let permits = permits.clone();
