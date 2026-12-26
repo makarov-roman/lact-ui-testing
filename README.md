@@ -17,6 +17,6 @@ It needs `mutter`, `pipewire`, `wireplumber`, `dbus-run-session`, AT-SPI and GSt
 
 `start` leaves a process running that owns the compositor and LACT, and the other commands talk to it over a socket. Every session has its own D-Bus, runtime directory and LACT config. Its files are in `$XDG_RUNTIME_DIR/lact-ui-testing/<session>` until you log out.
 
-With `--sysfs`, use a LACT version that starts the embedded daemon when `_LACT_DRM_SYSFS_PATH` is set. Older ones connect to the real daemon if it runs.
+With `--snapshot` and `--daemon`, LACT connects to a proxy in `src/proxy.rs`, which can change the reported stats. It answers from a recorded snapshot, or passes the requests on to a LACT daemon that runs on a copy of a GPU's sysfs files, without access to the system bus. Older LACT versions would open a real GPU with the same PCI address, so `src/daemon.rs` refuses that.
 
 waydriver reads only the first levels of the accessibility tree, and LACT nests its widgets deeper. `src/tree.rs` reads the rest.

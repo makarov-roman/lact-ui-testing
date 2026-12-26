@@ -1,5 +1,7 @@
 mod app;
 mod blocks;
+mod daemon;
+mod proxy;
 mod server;
 mod snapshot;
 mod step;
@@ -31,6 +33,7 @@ const SOCKET: &str = "socket";
 const OPTIONS: &str = "options.json";
 const ERROR: &str = "error.txt";
 const LOG: &str = "lact.log";
+const DAEMON_LOG: &str = "daemon.log";
 const ACCESSIBILITY_SERVICE: &str = "/usr/share/dbus-1/services/org.a11y.Bus.service";
 
 /// Drives the LACT GUI in a headless session that stays open between commands.
@@ -119,9 +122,9 @@ struct SourceArgs {
     /// Replay a daemon test snapshot, e.g. `amd/rx7800xt`. Settings can't be applied.
     #[arg(long)]
     snapshot: Option<String>,
-    /// Run the embedded daemon on a sysfs fixture, e.g. `amd/rx7800xt`.
-    #[arg(long)]
-    sysfs: Option<String>,
+    /// Run the daemon on the sysfs files of a snapshot, e.g. `amd/rx7800xt`.
+    #[arg(long, value_name = "SNAPSHOT")]
+    daemon: Option<String>,
     /// Use the daemon of this machine. Applying settings changes the real GPU!
     #[arg(long)]
     live: bool,
@@ -135,8 +138,8 @@ impl From<SourceArgs> for Source {
                 ..
             } => Self::Snapshot(name),
             SourceArgs {
-                sysfs: Some(name), ..
-            } => Self::Sysfs(name),
+                daemon: Some(name), ..
+            } => Self::Daemon(name),
             _ => Self::Live,
         }
     }
@@ -146,7 +149,7 @@ impl From<SourceArgs> for Source {
 #[serde(rename_all = "kebab-case")]
 pub enum Source {
     Snapshot(String),
-    Sysfs(String),
+    Daemon(String),
     Live,
 }
 

@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, bail, ensure};
 use serde_json::{Value, json};
-use tokio::{process::Command, time::sleep};
+use tokio::time::sleep;
 use waydriver::{
     CompositorRuntime, GSettingEntry, GSettingsConfig, Session, SessionConfig,
     atspi::{self, ActionOutcome, ElementInfo},
@@ -19,9 +19,11 @@ use waydriver_compositor_mutter::MutterCompositor;
 use waydriver_input_mutter::MutterInput;
 
 use crate::{
-    LOG, Options, Source,
+    DAEMON_LOG, LOG, Options, Source,
     blocks::Block,
-    snapshot::SnapshotDaemon,
+    daemon::Daemon,
+    proxy::{Backend, Proxy, StatsChanges},
+    snapshot,
     step::{Step, Target},
     tree,
     video::Recording,
@@ -76,7 +78,9 @@ pub struct App {
     recording: Option<Recording>,
     dir: PathBuf,
     size: (u32, u32),
-    daemon: Option<Arc<SnapshotDaemon>>,
+    daemon: Option<Daemon>,
+    proxy: Option<Proxy>,
+    stats_changes: StatsChanges,
     /// If the UI may differ from how it was after the launch
     touched: bool,
 }
@@ -85,7 +89,7 @@ impl App {
     pub async fn launch(
         options: &Options,
         dir: &Path,
-        daemon: Option<Arc<SnapshotDaemon>>,
+        stats_changes: StatsChanges,
     ) -> anyhow::Result<Self> {
         let size = parse_size(&options.size).context("the size must look like 1100x800")?;
         let mut compositor = MutterCompositor::new().with_gsettings(GSettingsConfig {
@@ -110,6 +114,23 @@ impl App {
             &state.runtime_dir().join("config/lact"),
         )?;
 
+        let mut daemon = None;
+        let backend = match &options.source {
+            Source::Snapshot(name) => {
+                Some(Backend::Snapshot(snapshot::load(&options.checkout, name)?))
+            }
+            Source::Daemon(name) => {
+                let config_dir = state.runtime_dir().join("daemon");
+                let daemon = daemon.insert(Daemon::start(options, name, dir, &config_dir).await?);
+                Some(Backend::Daemon(daemon.socket.clone()))
+            }
+            Source::Live => None,
+        };
+        let proxy = match backend {
+            Some(backend) => Some(Proxy::start(backend, stats_changes.clone()).await?),
+            None => None,
+        };
+
         // The session discards the error output, which has the panics
         let mut args = vec![
             "-c".to_owned(),
@@ -119,23 +140,16 @@ impl App {
             options.bin.display().to_string(),
             "gui".to_owned(),
         ];
-        if let Some(daemon) = &daemon {
-            args.extend(["--tcp-address".to_owned(), daemon.address.to_string()]);
+        if let Some(proxy) = &proxy {
+            args.extend(["--tcp-address".to_owned(), proxy.address.to_string()]);
         }
-        let mut extra_env = vec![
+        let extra_env = vec![
             ("GDK_BACKEND".to_owned(), "wayland".to_owned()),
             ("LANG".to_owned(), "C.UTF-8".to_owned()),
             ("LC_ALL".to_owned(), "C.UTF-8".to_owned()),
             ("NO_COLOR".to_owned(), "1".to_owned()),
             ("RUST_BACKTRACE".to_owned(), "1".to_owned()),
         ];
-        if let Source::Sysfs(name) = &options.source {
-            let path = copy_fixture(&options.checkout, name, dir).await?;
-            extra_env.push((
-                "_LACT_DRM_SYSFS_PATH".to_owned(),
-                path.display().to_string(),
-            ));
-        }
 
         let capture = MutterCapture::new(state.clone());
         let session = Session::start(
@@ -170,6 +184,8 @@ impl App {
             dir: dir.to_owned(),
             size,
             daemon,
+            proxy,
+            stats_changes,
             touched: false,
         };
         app.wait_until_ready().await?;
@@ -177,11 +193,15 @@ impl App {
     }
 
     pub async fn stop(self) -> anyhow::Result<()> {
-        kill(self.session).await
+        kill(self.session).await?;
+        match self.daemon {
+            Some(daemon) => daemon.stop().await,
+            None => Ok(()),
+        }
     }
 
     pub async fn needs_relaunch(&self) -> anyhow::Result<bool> {
-        Ok(self.touched || !tree::is_running(&self.session).await?)
+        Ok(self.touched || self.ensure_running().await.is_err())
     }
 
     async fn ensure_running(&self) -> anyhow::Result<()> {
@@ -189,6 +209,12 @@ impl App {
             tree::is_running(&self.session).await?,
             "LACT has quit, see {LOG}"
         );
+        if let Some(daemon) = &self.daemon {
+            ensure!(
+                daemon.is_running()?,
+                "the LACT daemon has quit, see {DAEMON_LOG}"
+            );
+        }
         Ok(())
     }
 
@@ -296,11 +322,14 @@ impl App {
     async fn update_stats(&self, changes: &Value) -> anyhow::Result<()> {
         let log_path = self.dir.join(LOG);
         let log_length = std::fs::read(&log_path)?.len();
-        self.daemon
-            .as_ref()
-            .context("stats can only be changed with --snapshot")?
-            .update_stats(changes)?;
+        ensure!(self.proxy.is_some(), "stats can't be changed with --live");
+        ensure!(changes.is_object(), "the changed stats must be a map");
+        self.stats_changes
+            .lock()
+            .expect("the lock is not poisoned")
+            .push(changes.clone());
         sleep(STATS_POLL_INTERVAL + RENDER_DELAY).await;
+        self.ensure_running().await?;
 
         let log = std::fs::read(&log_path)?;
         let log = String::from_utf8_lossy(&log[log_length..]);
@@ -656,20 +685,6 @@ fn is_showing(widget: &ElementInfo) -> bool {
 
 fn has_state(widget: &ElementInfo, name: &str) -> bool {
     widget.states.iter().any(|state| state == name)
-}
-
-/// Applying settings writes to the fixture, which should not modify the checkout.
-async fn copy_fixture(checkout: &Path, name: &str, dir: &Path) -> anyhow::Result<PathBuf> {
-    let source = checkout.join("tests/snapshots").join(name);
-    let copy = dir.join("sysfs");
-    let status = Command::new("cp")
-        .arg("--recursive")
-        .arg("--no-target-directory")
-        .args([&source, &copy])
-        .status()
-        .await?;
-    ensure!(status.success(), "could not copy {}", source.display());
-    Ok(copy)
 }
 
 fn parse_size(size: &str) -> Option<(u32, u32)> {

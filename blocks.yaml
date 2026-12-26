@@ -49,7 +49,7 @@ blocks:
   - name: custom-profile
     parent: new-profile
     description: Creates and selects the profile `Gaming`, not with --snapshot
-    source: { sysfs: amd/rx7800xt }
+    source: { daemon: amd/rx7800xt }
     steps:
       - click: //Dialog//TextBox
       - type: Gaming

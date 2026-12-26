@@ -143,7 +143,7 @@ impl Blocks {
         for block in children.get(&parent).into_iter().flatten() {
             let source = match self.source(&block.name)? {
                 Source::Snapshot(name) => format!("--snapshot {name}"),
-                Source::Sysfs(name) => format!("--sysfs {name}"),
+                Source::Daemon(name) => format!("--daemon {name}"),
                 Source::Live => "--live".to_owned(),
             };
             let name = format!("{:indent$}{}", "", block.name, indent = depth * 2);

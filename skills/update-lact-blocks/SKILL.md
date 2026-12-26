@@ -17,6 +17,6 @@ The blocks are in `blocks.yaml` of the lact-ui-testing repo. This skill is in th
 - The steps lead from the `parent` to the block, or from the main window if there is none. They don't repeat what the parent does.
 - `opens` must only match while the block is open, also on a GPU with other values. Steps are skipped if it matches already. A failed `gone` step in the check means that it matches too much.
 - Use names instead of positions or widget nesting where you can. Names of buttons change with their value, e.g. a drop-down is called `Automatic` or `Curve`, so go through the label next to it.
-- The `source` comes from the parent. Set another one if that GPU lacks the feature. Things that need the daemon to store something only work with `sysfs`.
+- The `source` comes from the parent. Set another one if that GPU lacks the feature. Things that need the daemon to store something only work with `daemon`.
 - Say in the description if it only works on some GPUs.
 - The NVIDIA voltage curve editor and clock domains have no block, because no snapshot has the data for them.

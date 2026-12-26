@@ -17,10 +17,10 @@ use tokio::{
 };
 
 use crate::{
-    LOG, Options, SOCKET, Source,
+    DAEMON_LOG, LOG, Options, SOCKET, Source,
     app::{App, Failure},
     blocks::Blocks,
-    snapshot::SnapshotDaemon,
+    proxy::StatsChanges,
     step::Step,
 };
 
@@ -38,7 +38,7 @@ pub async fn serve(dir: &Path) -> anyhow::Result<()> {
     let mut server = Server {
         options,
         dir: dir.to_owned(),
-        daemon: None,
+        stats_changes: Arc::default(),
         app: None,
     };
     server.restart().await?;
@@ -95,24 +95,21 @@ pub async fn send(dir: &Path, request: &Request) -> anyhow::Result<Value> {
 struct Server {
     options: Options,
     dir: PathBuf,
-    /// Outlives LACT when a block relaunches it, so that the changed stats do too
-    daemon: Option<Arc<SnapshotDaemon>>,
+    /// Kept when a block relaunches LACT
+    stats_changes: StatsChanges,
     app: Option<App>,
 }
 
 impl Server {
-    /// Also reads the snapshot again.
+    /// Also resets the changed stats.
     async fn restart(&mut self) -> anyhow::Result<()> {
-        if let Source::Snapshot(name) = &self.options.source {
-            let daemon = SnapshotDaemon::start(&self.options.checkout, name).await?;
-            self.daemon = Some(Arc::new(daemon));
-        }
+        self.stats_changes = Arc::default();
         self.relaunch().await
     }
 
     async fn relaunch(&mut self) -> anyhow::Result<()> {
         self.stop().await?;
-        self.app = Some(App::launch(&self.options, &self.dir, self.daemon.clone()).await?);
+        self.app = Some(App::launch(&self.options, &self.dir, self.stats_changes.clone()).await?);
         Ok(())
     }
 
@@ -142,6 +139,9 @@ impl Server {
                     files.extend(app.save_failure().await);
                 }
                 files.push(self.dir.join(LOG));
+                if matches!(self.options.source, Source::Daemon(_)) {
+                    files.push(self.dir.join(DAEMON_LOG));
+                }
                 break;
             }
         }

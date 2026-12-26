@@ -23,7 +23,7 @@ Dialogs, popovers, windows and pages are blocks in a tree, e.g. `amd-overclockin
 lact-ui-testing start --snapshot amd/rx6900xt 'block: fan-curve' 'screenshot: curve'
 ```
 
-- `block` works from any state. It relaunches LACT if anything was clicked before, and walks down from the main window. Changed `stats` are kept, but settings are not, and with `--sysfs` that includes applied ones and profiles.
+- `block` works from any state. It relaunches LACT if anything was clicked before, and walks down from the main window. Changed `stats` are kept, but settings are not, and with `--daemon` that includes applied ones and profiles.
 - `enter` continues from what is open and keeps everything. Use it to go one level deeper, or to test a dialog with settings you just changed.
 
 If you add or move a part of the UI, describe it in your own file and pass it with `--blocks`. It is read again for every command, so you can edit it while the session is open. A block with an existing name replaces that one, and those below it keep working.
@@ -55,8 +55,13 @@ lact-ui-testing do <session> 'record: popover' "click: //Label[@name='Extra Cloc
 
 ## Data source
 
-- `--snapshot` replays `lact-daemon/src/tests/snapshots`. It can change values while LACT runs with the `stats` step. It can't apply settings. `nvidia/rtx4080` has no NVML data and opens an error dialog.
-- `--sysfs` runs the real daemon code on a copy of `tests/snapshots`, without NVIDIA. Compare `<session dir>/sysfs` with the fixture to see what Apply wrote. The written files are no longer valid sysfs, so clocks disappear from the UI afterwards.
+- `--snapshot` replays `lact-daemon/src/tests/snapshots`. Use it for most checks, it works with any build. It can't apply settings. `nvidia/rtx4080` has no NVML data and opens an error dialog.
+- `--daemon` runs the real daemon on a copy of `tests/snapshots/<name>`. Use it to check Apply, profiles or changes in lact-daemon.
+  - Snapshots with an `info.json` need `cargo build -p lact --features mock`. The others work with any build.
+  - Compare `<session dir>/sysfs` with the snapshot to see what Apply wrote. The written files are no longer valid sysfs, so clocks disappear from the UI afterwards.
+  - NVIDIA snapshots need an `info.json`, always report the same stats, and can't apply settings.
+  - A few values still come from this machine, e.g. the displays, processes and the kernel version.
+- The `stats` step changes values while LACT runs, with both of them.
 - `--live` changes the real GPU. Only use it when the user asks for it.
 
 ## Selectors
@@ -66,4 +71,4 @@ lact-ui-testing do <session> 'record: popover' "click: //Label[@name='Extra Cloc
 - Click by XPath, not by the `bbox` from the tree. GTK leaves out the padding, so those positions are off.
 - Clicking and hovering scrolls to the widget first. Long lists only contain the visible rows, use their search box to reach the others.
 
-A failed step saves `failure.png`, `failure.xml` and `lact.log`, and the session stays open. If LACT crashed, the panic is in `lact.log`, and `restart` or `block` brings it back.
+A failed step saves `failure.png`, `failure.xml`, `lact.log` and, with `--daemon`, `daemon.log`, and the session stays open. If LACT crashed, the panic is in `lact.log`, and `restart` or `block` brings it back.
