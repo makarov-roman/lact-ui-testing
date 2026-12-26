@@ -37,7 +37,6 @@ pub enum Target {
 }
 
 /// Parses YAML documents that contain either one step or a list of them.
-#[expect(dead_code, reason = "used by the session commands")]
 pub fn parse(sources: &[String]) -> anyhow::Result<Vec<Step>> {
     let mut steps = Vec::new();
     for source in sources {

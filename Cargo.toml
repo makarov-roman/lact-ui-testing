@@ -11,3 +11,13 @@ schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_norway = "0.9"
+tokio = { version = "1", features = ["full"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+waydriver = "=0.3.10"
+waydriver-capture-mutter = "=0.3.10"
+waydriver-compositor-mutter = "=0.3.10"
+waydriver-input-mutter = "=0.3.10"
+
+[patch.crates-io]
+# The published crate reads only the first 20 levels of the widget tree, LACT is deeper
+waydriver = { path = "vendor/waydriver" }
