@@ -61,6 +61,10 @@ Available scenarios:
   captures Historical Data each time.
 - `power-page`: opens the experimental Power page through the real sidebar and
   captures it.
+- `thermals-page`: opens Thermals and selects each fan control page (Curve,
+  Static, Automatic) through the switcher, capturing each one. Pair it with a
+  fixture that has a fan but no PMFW, such as `tests/snapshots/amd/rx580`, to
+  cover the case where the automatic page has no settings to show.
 
 Every scenario is one process and one Waydriver session. For ad-hoc, stateful
 inspection use Waydriver MCP directly and prefer `query(xpath)` over returning

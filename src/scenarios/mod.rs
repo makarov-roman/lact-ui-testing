@@ -1,6 +1,7 @@
 mod plot_colors;
 mod power_page;
 mod smoke;
+mod thermals_page;
 
 use clap::ValueEnum;
 use serde::Serialize;
@@ -12,6 +13,7 @@ pub enum Scenario {
     Smoke,
     PlotColors,
     PowerPage,
+    ThermalsPage,
 }
 
 impl Scenario {
@@ -20,12 +22,14 @@ impl Scenario {
             Self::Smoke => "smoke",
             Self::PlotColors => "plot-colors",
             Self::PowerPage => "power-page",
+            Self::ThermalsPage => "thermals-page",
         }
     }
 
     pub fn required_capabilities(self) -> &'static [&'static str] {
         match self {
             Self::PowerPage => &["page.power"],
+            Self::ThermalsPage => &["page.thermals"],
             Self::Smoke | Self::PlotColors => &[],
         }
     }
@@ -46,5 +50,6 @@ pub async fn run_scenario(
         Scenario::Smoke => smoke::run(harness).await,
         Scenario::PlotColors => plot_colors::run(harness).await,
         Scenario::PowerPage => power_page::run(harness).await,
+        Scenario::ThermalsPage => thermals_page::run(harness).await,
     }
 }

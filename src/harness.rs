@@ -1,17 +1,22 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{ensure, Context};
 use serde::Serialize;
+use waydriver::backend::PointerButton;
 use waydriver::{CompositorRuntime, SelectBy, Session, SessionConfig};
 use waydriver_capture_mutter::MutterCapture;
 use waydriver_compositor_mutter::MutterCompositor;
 use waydriver_input_mutter::MutterInput;
 
 pub const WAYDRIVER_VERSION: &str = "0.3.10";
-const SIDEBAR_XPATH: &str = "//List[@name='Sidebar']";
+const SIDEBAR_XPATH: &str = "//List[ListItem[@name='Hardware Info']]";
+const SERVICE_SETUP_XPATH: &str = "//Dialog[@name='Service Setup']";
+/// How far below their real on-screen position GTK reports AT-SPI bounds for Thermals page
+/// widgets. The sidebar's bounds are correct, so this is not a session-wide offset.
+const THERMALS_BOUNDS_Y_ERROR_PX: f64 = 20.0;
 
 pub struct LaunchOptions {
     pub scenario: String,
@@ -143,6 +148,9 @@ impl LactHarness {
         .context("could not start LACT in the Waydriver session")?;
         session.set_default_timeout(Duration::from_secs(10));
         let session = Arc::new(session);
+
+        dismiss_service_setup(&session).await?;
+
         session
             .locate(SIDEBAR_XPATH)
             .wait_for_present()
@@ -153,6 +161,41 @@ impl LactHarness {
             session: Some(session),
             run_dir,
         })
+    }
+
+    /// Selects a page on the Thermals fan control switcher.
+    ///
+    /// The AT-SPI bounds GTK reports for widgets inside the Thermals page sit
+    /// [`THERMALS_BOUNDS_Y_ERROR_PX`] below where they actually render, so `click()`, `activate()`
+    /// and `pointer_click()` all land under the tab and silently do nothing. Correct the centre
+    /// and drive the pointer manually — including the approach-then-settle warmup, without which
+    /// the compositor drops the press.
+    pub async fn select_fan_control_page(&self, name: &str) -> anyhow::Result<()> {
+        let session = self.session();
+        let tab = session.locate(&format!("//Tab[@name='{name}']"));
+        let bounds = tab.screen_bounds().await?;
+        let (cx, cy) = (
+            f64::from(bounds.center_x()),
+            f64::from(bounds.center_y()) - THERMALS_BOUNDS_Y_ERROR_PX,
+        );
+
+        session
+            .pointer_motion_absolute((cx - 12.0).max(0.0), (cy - 12.0).max(0.0))
+            .await?;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        session.pointer_motion_absolute(cx, cy).await?;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        session.pointer_button_down(PointerButton::Left).await?;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        session.pointer_button_up(PointerButton::Left).await?;
+
+        let selected = session.locate(&format!("//Tab[@name='{name}'][@selected='true']"));
+        selected
+            .with_timeout(Duration::from_secs(3))
+            .wait_for_present()
+            .await
+            .with_context(|| format!("fan control page {name} did not become selected"))?;
+        Ok(())
     }
 
     pub fn run_dir(&self) -> &Path {
@@ -248,6 +291,38 @@ impl LactHarness {
             .map_err(|_| anyhow::anyhow!("LACT session still has outstanding references"))?;
         session.kill().await.context("could not stop LACT session")
     }
+}
+
+/// Without a running system service LACT opens the standalone-mode dialog *before* it builds the
+/// main window, so the sidebar never appears until it is closed. Races the dialog against the
+/// sidebar rather than waiting on it outright, so a live-daemon run — where the dialog never shows
+/// — does not pay a timeout.
+async fn dismiss_service_setup(session: &Arc<Session>) -> anyhow::Result<bool> {
+    let dialog = session.locate(SERVICE_SETUP_XPATH);
+    let sidebar = session.locate(SIDEBAR_XPATH);
+    let deadline = Instant::now() + Duration::from_secs(10);
+
+    loop {
+        if dialog.count().await? > 0 {
+            break;
+        }
+        if sidebar.count().await? > 0 || Instant::now() >= deadline {
+            return Ok(false);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    dialog
+        .locate(".//Button[@name='Close']")
+        .click()
+        .await
+        .context("could not close the LACT Service Setup dialog")?;
+    dialog
+        .with_timeout(Duration::from_secs(3))
+        .wait_for_hidden()
+        .await
+        .context("LACT Service Setup dialog stayed open after Close")?;
+    Ok(true)
 }
 
 fn create_run_dir(base: &Path, scenario: &str) -> anyhow::Result<PathBuf> {
