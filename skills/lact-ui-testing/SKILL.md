@@ -1,19 +1,19 @@
 ---
-name: lact-ui
+name: lact-ui-testing
 description: Drive the LACT GUI headlessly to check UI changes. Click through it, take screenshots, and replay GPUs that this machine doesn't have. Use after changing lact-gui, or when asked to look at, test or screenshot LACT.
 ---
 
-`lact-ui` keeps LACT open in a headless session. Run some steps, look at the result, then decide on the next ones.
+`lact-ui-testing` keeps LACT open in a headless session. Run some steps, look at the result, then decide on the next ones.
 
 ```sh
 cargo build -p lact
-lact-ui start --snapshot amd/rx7800xt 'page: Overclocking' 'screenshot: oc'
-lact-ui do <session> "click: //Label[@name='Extra Clocks']" 'screenshot: popover'
-lact-ui restart <session>   # after a rebuild
-lact-ui stop <session>
+lact-ui-testing start --snapshot amd/rx7800xt 'page: Overclocking' 'screenshot: oc'
+lact-ui-testing do <session> "click: //Label[@name='Extra Clocks']" 'screenshot: popover'
+lact-ui-testing restart <session>   # after a rebuild
+lact-ui-testing stop <session>
 ```
 
-Run it from the LACT checkout. `lact-ui steps` lists all steps, `lact-ui start --help` the options. A session closes after 10 minutes without a command, raise that with `--idle-minutes`. Each session is isolated, so run as many in parallel as you need.
+Run it from the LACT checkout. `lact-ui-testing steps` lists all steps, `lact-ui-testing start --help` the options. A session closes after 10 minutes without a command, raise that with `--idle-minutes`. Each session is isolated, so run as many in parallel as you need.
 
 ## Data source
 

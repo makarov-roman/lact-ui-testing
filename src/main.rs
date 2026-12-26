@@ -35,13 +35,13 @@ enum Cli {
     Start {
         #[command(flatten)]
         args: StartArgs,
-        /// Steps as YAML, `-` reads them from stdin. See `lact-ui steps`.
+        /// Steps as YAML, `-` reads them from stdin. See `lact-ui-testing steps`.
         steps: Vec<String>,
     },
     /// Run steps in an open session, stopping at the first one that fails.
     Do {
         session: String,
-        /// Steps as YAML, `-` reads them from stdin. See `lact-ui steps`.
+        /// Steps as YAML, `-` reads them from stdin. See `lact-ui-testing steps`.
         #[arg(required = true)]
         steps: Vec<String>,
     },
@@ -327,7 +327,7 @@ fn create_session_dir() -> anyhow::Result<(String, PathBuf)> {
 /// The runtime directory is private to the user and is cleaned up on logout.
 fn sessions_dir() -> anyhow::Result<PathBuf> {
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
-    Ok(Path::new(&runtime_dir).join("lact-ui"))
+    Ok(Path::new(&runtime_dir).join("lact-ui-testing"))
 }
 
 fn session_dir(id: &str) -> anyhow::Result<PathBuf> {
