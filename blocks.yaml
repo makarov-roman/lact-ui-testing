@@ -1,0 +1,210 @@
+# A tree of places in LACT. The steps of a block lead there from its `parent`, or from the main window.
+# `opens` is visible exactly when the block is open. `source` is inherited from the parent.
+
+# Quoted, because some hashes look like numbers
+lact_commit: '427ea5d5'
+blocks:
+  - name: app-menu
+    description: Main menu
+    source: { snapshot: amd/rx7800xt }
+    steps:
+      - click: //ToggleButton[@name='Menu']
+    opens: //MenuItem[@name='About']
+
+  - name: service-setup
+    parent: app-menu
+    description: Service Setup dialog. It controls the real system service, don't click Stop or Restart!
+    steps:
+      - click: //MenuItem[@name='Service Setup']
+    opens: //Dialog[@name='Service Setup']
+
+  - name: preferences
+    description: Preferences dialog
+    source: { snapshot: amd/rx7800xt }
+    steps:
+      - key: Ctrl+comma
+    opens: //Dialog[@name='Preferences']
+
+  - name: amd-overclocking
+    parent: preferences
+    description: Dialog that enables or disables AMD overclocking
+    steps:
+      - click: //Dialog//ListItem[contains(@name, 'AMD Overclocking')]
+    opens: //Dialog[@name='AMD Overclocking']
+
+  - name: profiles
+    description: Profile selector
+    source: { snapshot: amd/rx7800xt }
+    steps:
+      - click: //Label[@name='Profile']/following-sibling::Button[1]/ToggleButton
+    opens: //Label[@name='Settings Profile']
+
+  - name: new-profile
+    parent: profiles
+    description: Dialog that creates a profile
+    steps:
+      - click: //Button[@name='Add new profile']
+    opens: //Dialog[@name='Create Profile']
+
+  - name: custom-profile
+    parent: new-profile
+    description: Creates and selects the profile `Gaming`, not with --snapshot
+    source: { sysfs: amd/rx7800xt }
+    steps:
+      - click: //Dialog//TextBox
+      - type: Gaming
+      - click: //Dialog//Button[@name='Create']
+      - gone: //Dialog
+    opens: //Label[@name='Profile']/following-sibling::Button[1]/ToggleButton//Label[@name='Gaming']
+
+  - name: profile-menu
+    parent: custom-profile
+    description: Menu of the profile `Gaming`
+    steps:
+      - click: //Label[@name='Profile']/following-sibling::Button[1]/ToggleButton
+      - click: //ListItem[.//Label[@name='Gaming']]//ToggleButton
+    opens: //Button[@name='Edit Rules']
+
+  - name: rename-profile
+    parent: profile-menu
+    description: Dialog that renames the profile
+    steps:
+      - click: //Button[@name='Rename Profile']
+    opens: //Dialog[@name='Rename Profile']
+
+  - name: profile-rules
+    parent: profile-menu
+    description: Dialog with the automatic switching rules of the profile
+    steps:
+      - click: //Button[@name='Edit Rules']
+    opens: //Dialog[@name='Profile Rules']
+
+  - name: hardware-info
+    description: Hardware Info page
+    source: { snapshot: amd/rx7800xt }
+    steps:
+      - page: Hardware Info
+    opens: //ListItem[@name='Hardware Info' and @selected='true']
+
+  - name: hardware-ip
+    parent: hardware-info
+    description: Popover with the hardware IP blocks, AMD only
+    source: { snapshot: amd/rx5700xt }
+    steps:
+      - click: //Label[@name='Hardware IP Information']
+    opens: (//GridCell[starts-with(@name, 'Hardware IP Information')]//ListItem)[1]
+
+  - name: cache
+    parent: hardware-info
+    description: Popover with the caches, only iGPUs report them
+    source: { snapshot: amd/strixpoint }
+    steps:
+      - click: //Label[@name='Cache Information']
+    opens: (//GridCell[starts-with(@name, 'Cache Information')]//ListItem)[1]
+
+  - name: detached-page
+    parent: hardware-info
+    description: Hardware Info in its own window, other pages work the same
+    steps:
+      - click: //Button[starts-with(@name, 'Detach') and contains(@name, 'Hardware Info')]
+    opens: //Window[@name='Hardware Info']
+
+  - name: overclocking
+    description: Overclocking page
+    source: { snapshot: amd/rx7800xt }
+    steps:
+      - page: Overclocking
+    opens: //ListItem[@name='Overclocking' and @selected='true']
+
+  - name: power-states
+    parent: overclocking
+    description: Power states of the core clock, AMD only
+    steps:
+      - click: (//ListItem[@name='Power State'])[1]
+    opens: //Dialog[@name='GPU Power States']
+
+  - name: power-profile-mode
+    parent: overclocking
+    description: Power profile modes and their heuristics, AMD only
+    steps:
+      - click: //Label[@name='Power Profile Mode']/following-sibling::Button[last()]/ToggleButton
+    opens: //Label[@name='Power Profile Mode']/following-sibling::Button[last()][@expanded='true']
+
+  - name: thermals
+    description: Thermals page
+    source: { snapshot: amd/rx7800xt }
+    steps:
+      - page: Thermals
+    opens: //ListItem[@name='Thermals' and @selected='true']
+
+  - name: fan-curve-mode
+    parent: thermals
+    description: Fan mode set to Curve
+    source: { snapshot: amd/rx6900xt }
+    steps:
+      - click: //Label[@name='Fan Mode']/ancestor::ListItem[1]//ToggleButton
+      - click: //Label[@name='Curve']
+    opens: //Button[@name='Fan Curve Editor']
+
+  - name: fan-curve
+    parent: fan-curve-mode
+    description: Fan curve editor window
+    steps:
+      - click: //Button[@name='Fan Curve Editor']
+    opens: //Window[@name='Fan Curve Editor']
+
+  - name: software-info
+    description: Software Info page
+    source: { snapshot: amd/rx5700xt }
+    steps:
+      - page: Software Info
+    opens: //ListItem[@name='Software Info' and @selected='true']
+
+  - name: vulkan-features
+    parent: software-info
+    description: Window with the Vulkan features
+    steps:
+      - click: //Label[@name='Features']
+    opens: //Window[@name='Vulkan Features']
+
+  - name: vulkan-extensions
+    parent: software-info
+    description: Window with the Vulkan extensions
+    steps:
+      - click: //Label[@name='Extensions']
+    opens: //Window[@name='Vulkan Extensions']
+
+  - name: display-info
+    description: Display Info page
+    source: { snapshot: amd/rx7800xt }
+    steps:
+      - page: Display Info
+    opens: //ListItem[@name='Display Info' and @selected='true']
+
+  - name: process-monitor
+    description: Process Monitor page
+    source: { snapshot: amd/rx7800xt }
+    steps:
+      - page: Process Monitor
+    opens: //ListItem[@name='Process Monitor' and @selected='true']
+
+  - name: historical-data
+    description: Historical Data page
+    source: { snapshot: amd/rx7800xt }
+    steps:
+      - page: Historical Data
+    opens: //ListItem[@name='Historical Data' and @selected='true']
+
+  - name: edit-graphs
+    parent: historical-data
+    description: Edit mode
+    steps:
+      - click: //ToggleButton[@name='Edit']
+    opens: //Button[@name='Add Graph']
+
+  - name: graph-sensors
+    parent: edit-graphs
+    description: Sensor selection of the first graph
+    steps:
+      - click: (//ToggleButton[@name='Edit Graph Sensors'])[1]
+    opens: //Checkbox[@name='GPU Usage']

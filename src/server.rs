@@ -1,6 +1,10 @@
 //! The background process that keeps a session open between commands.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -12,7 +16,13 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
-use crate::{Options, SOCKET, app::App, step::Step};
+use crate::{
+    LOG, Options, SOCKET, Source,
+    app::{App, Failure},
+    blocks::Blocks,
+    snapshot::SnapshotDaemon,
+    step::Step,
+};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -24,11 +34,22 @@ pub enum Request {
 
 pub async fn serve(dir: &Path) -> anyhow::Result<()> {
     let options = Options::load(dir)?;
-    let mut app = Some(App::launch(&options, dir).await?);
+    let idle_timeout = Duration::from_secs(options.idle_minutes * 60);
+    let mut server = Server {
+        daemon: match &options.source {
+            Source::Snapshot(name) => Some(Arc::new(
+                SnapshotDaemon::start(&options.checkout, name).await?,
+            )),
+            _ => None,
+        },
+        options,
+        dir: dir.to_owned(),
+        app: None,
+    };
+    server.restart().await?;
 
     let listener = UnixListener::bind(dir.join(SOCKET))?;
     let mut terminate = signal(SignalKind::terminate())?;
-    let idle_timeout = Duration::from_secs(options.idle_minutes * 60);
     let mut deadline = Instant::now() + idle_timeout;
 
     loop {
@@ -49,19 +70,11 @@ pub async fn serve(dir: &Path) -> anyhow::Result<()> {
 
         let is_stop = matches!(request, Request::Stop);
         let response = match request {
-            Request::Do(steps) => match &app {
-                Some(app) => app.run(&steps).await,
-                None => failure("LACT is not running, use `restart`"),
-            },
-            Request::Restart => match restart(&mut app, &options, dir).await {
-                Ok(()) => json!({ "ok": true }),
-                Err(error) => failure(&format!("{error:#}")),
-            },
-            Request::Stop => match stop(&mut app).await {
-                Ok(()) => json!({ "ok": true }),
-                Err(error) => failure(&format!("{error:#}")),
-            },
-        };
+            Request::Do(steps) => server.run(&steps).await,
+            Request::Restart => server.restart().await.map(|()| json!({ "ok": true })),
+            Request::Stop => server.stop().await.map(|()| json!({ "ok": true })),
+        }
+        .unwrap_or_else(|error| json!({ "ok": false, "error": format!("{error:#}") }));
         // The client may be gone already, which should not end the session
         let _ = stream.write_all(format!("{response}\n").as_bytes()).await;
         if is_stop {
@@ -69,7 +82,7 @@ pub async fn serve(dir: &Path) -> anyhow::Result<()> {
         }
         deadline = Instant::now() + idle_timeout;
     }
-    stop(&mut app).await
+    server.stop().await
 }
 
 pub async fn send(dir: &Path, request: &Request) -> anyhow::Result<Value> {
@@ -84,19 +97,91 @@ pub async fn send(dir: &Path, request: &Request) -> anyhow::Result<Value> {
     serde_json::from_str(&line).context("the session ended without a response")
 }
 
-async fn restart(app: &mut Option<App>, options: &Options, dir: &Path) -> anyhow::Result<()> {
-    stop(app).await?;
-    *app = Some(App::launch(options, dir).await?);
-    Ok(())
+struct Server {
+    options: Options,
+    dir: PathBuf,
+    /// Outlives LACT, so that the changed stats do too
+    daemon: Option<Arc<SnapshotDaemon>>,
+    app: Option<App>,
 }
 
-async fn stop(app: &mut Option<App>) -> anyhow::Result<()> {
-    match app.take() {
-        Some(app) => app.stop().await,
-        None => Ok(()),
+impl Server {
+    async fn restart(&mut self) -> anyhow::Result<()> {
+        self.stop().await?;
+        self.app = Some(App::launch(&self.options, &self.dir, self.daemon.clone()).await?);
+        Ok(())
     }
-}
 
-fn failure(error: &str) -> Value {
-    json!({ "ok": false, "error": error })
+    async fn stop(&mut self) -> anyhow::Result<()> {
+        match self.app.take() {
+            Some(app) => app.stop().await,
+            None => Ok(()),
+        }
+    }
+
+    /// Runs the steps until one of them fails.
+    async fn run(&mut self, steps: &[Step]) -> anyhow::Result<Value> {
+        let blocks = self.load_blocks(steps)?;
+        let mut files = Vec::new();
+        for step in steps {
+            if let Err(failure) = self.run_step(step, blocks.as_ref(), &mut files).await {
+                if let Some(app) = &self.app {
+                    files.extend(app.save_failure().await);
+                }
+                files.push(self.dir.join(LOG));
+                let mut output = json!({
+                    "ok": false,
+                    "failed": failure.step.as_ref().unwrap_or(step),
+                });
+                if let Some(block) = failure.block {
+                    output["block"] = json!(block);
+                }
+                output["error"] = json!(format!("{:#}", failure.error));
+                output["files"] = json!(files);
+                return Ok(output);
+            }
+        }
+        Ok(json!({ "ok": true, "files": files }))
+    }
+
+    /// They are loaded every time, so they can be edited while the session is open.
+    fn load_blocks(&self, steps: &[Step]) -> anyhow::Result<Option<Blocks>> {
+        let mut names = steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Block(name) | Step::Enter(name) => Some(name),
+                _ => None,
+            })
+            .peekable();
+        if names.peek().is_none() {
+            return Ok(None);
+        }
+        let blocks = Blocks::load(self.options.blocks.as_deref())?;
+        for name in names {
+            blocks.path(name)?;
+        }
+        Ok(Some(blocks))
+    }
+
+    async fn run_step(
+        &mut self,
+        step: &Step,
+        blocks: Option<&Blocks>,
+        files: &mut Vec<PathBuf>,
+    ) -> Result<(), Failure> {
+        if matches!(step, Step::Block(_)) && self.app.as_ref().is_some_and(App::is_touched) {
+            self.restart().await?;
+        }
+        let app = self
+            .app
+            .as_mut()
+            .context("LACT is not running, use `restart`")?;
+        match step {
+            Step::Block(name) | Step::Enter(name) => {
+                let blocks = blocks.context("the blocks are not loaded")?;
+                app.open(&blocks.path(name)?).await
+            }
+            step => Ok(app.run_step(step, files).await?),
+        }
+    }
 }

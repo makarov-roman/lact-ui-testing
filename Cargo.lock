@@ -1154,6 +1154,7 @@ dependencies = [
  "waydriver-capture-mutter",
  "waydriver-compositor-mutter",
  "waydriver-input-mutter",
+ "zbus",
 ]
 
 [[package]]
@@ -1754,7 +1755,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2366,6 +2367,8 @@ dependencies = [
 [[package]]
 name = "waydriver"
 version = "0.3.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2683f329a2f151988e7f2610175d7864a18f643cbc95826d28b82a386afd3888"
 dependencies = [
  "async-trait",
  "atspi",

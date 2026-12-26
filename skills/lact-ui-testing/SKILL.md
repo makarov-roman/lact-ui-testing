@@ -15,6 +15,30 @@ lact-ui-testing stop <session>
 
 Run it from the LACT checkout. `lact-ui-testing steps` lists all steps, `lact-ui-testing start --help` the options. A session closes after 10 minutes without a command, raise that with `--idle-minutes`. Each session is isolated, so run as many in parallel as you need.
 
+## Blocks
+
+Dialogs, popovers, windows and pages are blocks in a tree, e.g. `amd-overclocking` is below `preferences`. `lact-ui-testing blocks` prints it. Look there before you search for selectors.
+
+```sh
+lact-ui-testing start --snapshot amd/rx6900xt 'block: fan-curve' 'screenshot: curve'
+```
+
+- `block` works from any state. It relaunches LACT if anything was clicked before, and walks down from the main window. Changed `stats` are kept, but settings are not, and with `--sysfs` that includes applied ones and profiles.
+- `enter` continues from what is open and keeps everything. Use it to go one level deeper, or to test a dialog with settings you just changed.
+
+If you add or move a part of the UI, describe it in your own file and pass it with `--blocks`. It is read again for every command, so you can edit it while the session is open. A block with an existing name replaces that one, and those below it keep working.
+
+```yaml
+blocks:
+  - name: reset-config
+    parent: preferences
+    steps:
+      - click: //ListItem[@name='Reset All Configuration']
+    opens: //AlertDialog
+```
+
+`opens` has to be visible only while the block is open. `lact-ui-testing check-blocks --blocks my.yaml preferences` checks a block and everything below it. The built-in blocks are for LACT master, leave them alone.
+
 ## Data source
 
 - `--snapshot` replays `lact-daemon/src/tests/snapshots`. It can change values while LACT runs with the `stats` step. It can't apply settings. `nvidia/rtx4080` has no NVML data and opens an error dialog.
@@ -26,6 +50,6 @@ Run it from the LACT checkout. `lact-ui-testing steps` lists all steps, `lact-ui
 - XPath over the accessibility tree. Save it with `tree` and grep for names instead of reading the whole file.
 - A selector has to match exactly one widget. Names repeat, e.g. `Default` is a profile and a reset button.
 - Click by XPath, not by the `bbox` from the tree. GTK leaves out the padding, so those positions are off.
-- Widgets below the window edge can't be hovered, and only controls like buttons can be clicked there. Start with a larger `--size`.
+- Clicking and hovering scrolls to the widget first. Long lists only contain the visible rows, use their search box to reach the others.
 
 A failed step saves `failure.png`, `failure.xml` and `lact.log`, and the session stays open. Animations are off, so don't judge those here.

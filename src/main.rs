@@ -1,7 +1,9 @@
 mod app;
+mod blocks;
 mod server;
 mod snapshot;
 mod step;
+mod tree;
 
 use std::{
     fs::{self, DirBuilder, File},
@@ -10,6 +12,7 @@ use std::{
     os::unix::{fs::DirBuilderExt, net::UnixStream},
     path::{Path, PathBuf},
     process::{ExitCode, Stdio},
+    sync::Arc,
     time::Duration,
 };
 
@@ -17,9 +20,11 @@ use anyhow::{Context, bail};
 use clap::{Args, Parser};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use tokio::{process::Command, time::sleep};
+use tokio::{process::Command, sync::Semaphore, task::JoinSet, time::sleep};
 
+use blocks::Blocks;
 use server::Request;
+use step::Step;
 
 const SOCKET: &str = "socket";
 const OPTIONS: &str = "options.json";
@@ -34,7 +39,9 @@ enum Cli {
     /// Open LACT in a new session, optionally running steps right away.
     Start {
         #[command(flatten)]
-        args: StartArgs,
+        source: SourceArgs,
+        #[command(flatten)]
+        args: AppArgs,
         /// Steps as YAML, `-` reads them from stdin. See `lact-ui-testing steps`.
         steps: Vec<String>,
     },
@@ -58,14 +65,26 @@ enum Cli {
     List,
     /// List the available steps.
     Steps,
+    /// Show the tree of blocks, the places that the steps `block` and `enter` can open.
+    Blocks {
+        #[command(flatten)]
+        extra: BlocksArgs,
+    },
+    /// Open blocks in their own sessions, to find the ones that a LACT change broke.
+    CheckBlocks {
+        #[command(flatten)]
+        args: AppArgs,
+        /// Also checks the blocks below these. Defaults to all of them.
+        names: Vec<String>,
+    },
     #[command(hide = true)]
     Serve { dir: PathBuf },
 }
 
 #[derive(Args)]
-struct StartArgs {
+struct AppArgs {
     #[command(flatten)]
-    source: SourceArgs,
+    extra: BlocksArgs,
     /// LACT checkout with the snapshots.
     #[arg(long, default_value = ".")]
     checkout: PathBuf,
@@ -84,6 +103,13 @@ struct StartArgs {
 }
 
 #[derive(Args)]
+struct BlocksArgs {
+    /// YAML file with more blocks. One with an existing name replaces that block.
+    #[arg(long, value_name = "FILE")]
+    blocks: Option<PathBuf>,
+}
+
+#[derive(Args)]
 #[group(required = true, multiple = false)]
 struct SourceArgs {
     /// Replay a daemon test snapshot, e.g. `amd/rx7800xt`. Settings can't be applied.
@@ -97,7 +123,22 @@ struct SourceArgs {
     live: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+impl From<SourceArgs> for Source {
+    fn from(args: SourceArgs) -> Self {
+        match args {
+            SourceArgs {
+                snapshot: Some(name),
+                ..
+            } => Self::Snapshot(name),
+            SourceArgs {
+                sysfs: Some(name), ..
+            } => Self::Sysfs(name),
+            _ => Self::Live,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Source {
     Snapshot(String),
@@ -105,39 +146,37 @@ pub enum Source {
     Live,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Options {
     pub source: Source,
     pub checkout: PathBuf,
     pub bin: PathBuf,
     pub size: String,
     pub light: bool,
+    pub blocks: Option<PathBuf>,
     pub idle_minutes: u64,
 }
 
 impl Options {
-    fn new(args: StartArgs) -> anyhow::Result<Self> {
+    fn new(source: Source, args: AppArgs) -> anyhow::Result<Self> {
         let checkout = fs::canonicalize(&args.checkout)
             .with_context(|| format!("no checkout at {}", args.checkout.display()))?;
         let bin = args
             .bin
             .unwrap_or_else(|| checkout.join("target/debug/lact"));
         Ok(Self {
-            source: match args.source {
-                SourceArgs {
-                    snapshot: Some(name),
-                    ..
-                } => Source::Snapshot(name),
-                SourceArgs {
-                    sysfs: Some(name), ..
-                } => Source::Sysfs(name),
-                _ => Source::Live,
-            },
+            source,
             bin: fs::canonicalize(&bin)
                 .with_context(|| format!("no LACT binary at {}", bin.display()))?,
             checkout,
             size: args.size,
             light: args.light,
+            blocks: args
+                .extra
+                .blocks
+                .map(fs::canonicalize)
+                .transpose()
+                .context("no such file with blocks")?,
             idle_minutes: args.idle_minutes,
         })
     }
@@ -172,9 +211,13 @@ async fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> anyhow::Result<Value> {
     match cli {
-        Cli::Start { args, steps } => {
+        Cli::Start {
+            source,
+            args,
+            steps,
+        } => {
             let steps = read_steps(steps)?;
-            let id = start(&Options::new(args)?).await?;
+            let id = start(&Options::new(source.into(), args)?).await?;
             let mut output = if steps.is_empty() {
                 json!({ "ok": true })
             } else {
@@ -223,6 +266,13 @@ async fn run(cli: Cli) -> anyhow::Result<Value> {
             print!("{}", step::help());
             Ok(Value::Null)
         }
+        Cli::Blocks { extra } => {
+            print!("{}", Blocks::load(extra.blocks.as_deref())?.help()?);
+            Ok(Value::Null)
+        }
+        Cli::CheckBlocks { args, names } => {
+            check_blocks(&Options::new(Source::Live, args)?, &names).await
+        }
         Cli::Serve { dir } => {
             if let Err(error) = server::serve(&dir).await {
                 fs::write(dir.join(ERROR), format!("{error:#}"))?;
@@ -230,6 +280,60 @@ async fn run(cli: Cli) -> anyhow::Result<Value> {
             Ok(Value::Null)
         }
     }
+}
+
+async fn check_blocks(options: &Options, names: &[String]) -> anyhow::Result<Value> {
+    let blocks = Blocks::load(options.blocks.as_deref())?;
+    // Each session keeps about two cores busy, more of them would run into the timeouts
+    let parallel = std::thread::available_parallelism()?.get().div_ceil(2);
+    let permits = Arc::new(Semaphore::new(parallel));
+    let mut checks = JoinSet::new();
+    for name in blocks.names(names)? {
+        let name = name.to_owned();
+        let options = Options {
+            source: blocks.source(&name)?.clone(),
+            ..options.clone()
+        };
+        let mut steps = Vec::new();
+        if let [.., parent, block] = blocks.path(&name)?.as_slice() {
+            // Otherwise `opens` would match too much
+            steps.extend([
+                Step::Block(parent.name.clone()),
+                Step::Gone(block.opens.clone()),
+            ]);
+        }
+        steps.extend([Step::Enter(name.clone()), Step::Screenshot(name.clone())]);
+        let permits = permits.clone();
+        checks.spawn(async move {
+            let _permit = permits.acquire_owned().await;
+            let output = run_once(&options, steps)
+                .await
+                .unwrap_or_else(|error| json!({ "ok": false, "error": format!("{error:#}") }));
+            (name, output)
+        });
+    }
+
+    let mut passed = Map::new();
+    let mut failed = Map::new();
+    while let Some(check) = checks.join_next().await {
+        let (name, mut output) = check?;
+        if output["ok"] == json!(true) {
+            passed.insert(name, output["files"][0].take());
+        } else {
+            failed.insert(name, output);
+        }
+    }
+    Ok(json!({ "ok": failed.is_empty(), "passed": passed, "failed": failed }))
+}
+
+/// Runs the steps in a session that is closed afterwards.
+async fn run_once(options: &Options, steps: Vec<Step>) -> anyhow::Result<Value> {
+    let dir = session_dir(&start(options).await?)?;
+    let output = server::send(&dir, &Request::Do(steps)).await;
+    if let Err(error) = server::send(&dir, &Request::Stop).await {
+        eprintln!("could not stop {}: {error:#}", dir.display());
+    }
+    output
 }
 
 /// Starts the background process and waits until LACT is ready.
@@ -299,7 +403,7 @@ fn write_bus_config(dir: &Path) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
-fn read_steps(mut sources: Vec<String>) -> anyhow::Result<Vec<step::Step>> {
+fn read_steps(mut sources: Vec<String>) -> anyhow::Result<Vec<Step>> {
     for source in &mut sources {
         if source == "-" {
             source.clear();

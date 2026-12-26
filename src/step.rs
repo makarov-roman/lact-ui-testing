@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use anyhow::{Context, bail};
 use schemars::{JsonSchema, schema_for};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use serde_json::Value;
 
 /// The doc comments are printed by `lact-ui-testing steps`.
@@ -11,12 +11,18 @@ use serde_json::Value;
 pub enum Step {
     /// Open a sidebar page: `page: Overclocking`
     Page(String),
+    /// Open a place from `lact-ui-testing blocks`, starting with a fresh UI: `block: fan-curve`
+    Block(String),
+    /// Like `block`, but continue from what is open and keep unapplied changes: `enter: fan-curve`
+    Enter(String),
     /// Click a widget or a point: `click: //Button[@name='Default']`, `click: [530, 217]`
     Click(Target),
     /// Move the pointer, e.g. to show a tooltip: `hover: //Label[@name='Throttling']`
     Hover(Target),
     /// Press a key or a chord: `key: Escape`, `key: Ctrl+comma`
-    Key(String),
+    Key(#[serde(deserialize_with = "text")] String),
+    /// Type into the focused widget: `type: Gaming`
+    Type(#[serde(deserialize_with = "text")] String),
     /// Wait until exactly one matching widget is visible: `expect: //Label[@name='SOCCLK']`
     Expect(String),
     /// Wait until nothing matching is visible: `gone: //Dialog`
@@ -36,6 +42,15 @@ pub enum Step {
 pub enum Target {
     Point([f64; 2]),
     XPath(String),
+}
+
+/// YAML reads `type: 2400` as a number. Others than integers may not look the same afterwards.
+fn text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::String(text) => Ok(text),
+        Value::Number(number) if !number.is_f64() => Ok(number.to_string()),
+        value => Err(D::Error::custom(format!("put quotes around {value}"))),
+    }
 }
 
 /// Parses YAML documents that contain either one step or a list of them.

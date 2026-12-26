@@ -4,10 +4,12 @@ Drives the [LACT](https://github.com/ilya-zlobintsev/LACT) GUI in a headless ses
 
 ```sh
 cargo install --path .
-ln -s "$PWD/skills/lact-ui-testing" ~/.claude/skills/
+ln -s "$PWD"/skills/* ~/.claude/skills/
 ```
 
 [The skill](skills/lact-ui-testing/SKILL.md) explains how to use it.
+
+[blocks.yaml](blocks.yaml) is a tree of the pages, dialogs, popovers and windows of LACT, so a session can open them by name, e.g. `block: fan-curve`. `lact-ui-testing check-blocks` finds the ones that no longer work, and [another skill](skills/update-lact-blocks/SKILL.md) updates them for the latest LACT master.
 
 It needs `mutter`, `pipewire`, `wireplumber`, `dbus-run-session`, AT-SPI and GStreamer with its PipeWire plugin.
 
@@ -17,4 +19,4 @@ It needs `mutter`, `pipewire`, `wireplumber`, `dbus-run-session`, AT-SPI and GSt
 
 With `--sysfs`, use a LACT version that starts the embedded daemon when `_LACT_DRM_SYSFS_PATH` is set. Older ones connect to the real daemon if it runs.
 
-`vendor/waydriver` is waydriver 0.3.10 with `MAX_DEPTH` raised from 20 to 64 in `src/atspi.rs`. LACT nests its widgets deeper than 20 levels. Remove it once a release has a higher limit.
+waydriver reads only the first levels of the accessibility tree, and LACT nests its widgets deeper. `src/tree.rs` reads the rest.

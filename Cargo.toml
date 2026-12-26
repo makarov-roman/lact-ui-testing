@@ -18,7 +18,8 @@ waydriver = "=0.3.10"
 waydriver-capture-mutter = "=0.3.10"
 waydriver-compositor-mutter = "=0.3.10"
 waydriver-input-mutter = "=0.3.10"
+zbus = "5"
 
-[patch.crates-io]
-# The published crate reads only the first 20 levels of the widget tree, LACT is deeper
-waydriver = { path = "vendor/waydriver" }
+# Reading the accessibility tree is several times slower without it
+[profile.dev.package."*"]
+opt-level = 2

@@ -10,9 +10,9 @@ use anyhow::{Context, bail, ensure};
 use serde_json::{Value, json};
 use tokio::{process::Command, time::sleep};
 use waydriver::{
-    CompositorRuntime, GSettingEntry, GSettingsConfig, SelectBy, Session, SessionConfig,
+    CompositorRuntime, GSettingEntry, GSettingsConfig, Session, SessionConfig,
     atspi::{self, ActionOutcome, ElementInfo},
-    backend::PointerButton,
+    backend::{PointerAxis, PointerButton},
 };
 use waydriver_capture_mutter::MutterCapture;
 use waydriver_compositor_mutter::MutterCompositor;
@@ -20,8 +20,10 @@ use waydriver_input_mutter::MutterInput;
 
 use crate::{
     LOG, Options, Source,
+    blocks::Block,
     snapshot::SnapshotDaemon,
     step::{Step, Target},
+    tree,
 };
 
 const SIDEBAR: &str = "//List[ListItem[@name='Hardware Info']]";
@@ -43,20 +45,45 @@ const CONTROL_ROLES: [&str; 7] = [
 ];
 /// The title above the sidebar, which does not react to the pointer
 const IDLE_POSITION: [f64; 2] = [10.0, 10.0];
+/// Widgets closer than this to the edge of a scrolled area may be cut off
+const SCROLL_MARGIN: i32 = 30;
+const SCROLL_TIMEOUT: Duration = Duration::from_secs(1);
 /// The lowest interval that LACT accepts
 const STATS_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// Time for the UI to render the result of the previous step
 const RENDER_DELAY: Duration = Duration::from_millis(250);
 
+pub struct Failure {
+    pub step: Option<Step>,
+    pub block: Option<String>,
+    pub error: anyhow::Error,
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(error: anyhow::Error) -> Self {
+        Self {
+            step: None,
+            block: None,
+            error,
+        }
+    }
+}
+
 pub struct App {
     session: Arc<Session>,
     dir: PathBuf,
     size: (u32, u32),
-    daemon: Option<SnapshotDaemon>,
+    daemon: Option<Arc<SnapshotDaemon>>,
+    /// If the UI may differ from how it was after the launch
+    touched: bool,
 }
 
 impl App {
-    pub async fn launch(options: &Options, dir: &Path) -> anyhow::Result<Self> {
+    pub async fn launch(
+        options: &Options,
+        dir: &Path,
+        daemon: Option<Arc<SnapshotDaemon>>,
+    ) -> anyhow::Result<Self> {
         let size = parse_size(&options.size).context("the size must look like 1100x800")?;
         let mut compositor = MutterCompositor::new().with_gsettings(GSettingsConfig {
             isolated: true,
@@ -89,9 +116,7 @@ impl App {
             options.bin.display().to_string(),
             "gui".to_owned(),
         ];
-        let mut daemon = None;
-        if let Source::Snapshot(name) = &options.source {
-            let daemon = daemon.insert(SnapshotDaemon::start(&options.checkout, name).await?);
+        if let Some(daemon) = &daemon {
             args.extend(["--tcp-address".to_owned(), daemon.address.to_string()]);
         }
         let mut extra_env = vec![
@@ -133,64 +158,110 @@ impl App {
         )
         .await
         .context("could not start LACT")?;
-        session.set_default_timeout(STEP_TIMEOUT);
 
         let app = Self {
             session: Arc::new(session),
             dir: dir.to_owned(),
             size,
             daemon,
+            touched: false,
         };
         app.wait_until_ready().await?;
         Ok(app)
     }
 
     pub async fn stop(self) -> anyhow::Result<()> {
-        Arc::into_inner(self.session)
-            .context("the session is still in use")?
-            .kill()
-            .await
-            .context("could not stop LACT")
+        kill(self.session).await
     }
 
-    /// Runs the steps until one of them fails.
-    pub async fn run(&self, steps: &[Step]) -> Value {
-        let mut files = Vec::new();
-        for step in steps {
-            if let Err(error) = self.run_step(step, &mut files).await {
-                files.extend(self.screenshot("failure").await);
-                files.extend(self.tree("failure").await);
-                files.push(self.dir.join(LOG));
-                return json!({
-                    "ok": false,
-                    "failed": step,
-                    "error": format!("{error:#}"),
-                    "files": files,
-                });
+    pub fn is_touched(&self) -> bool {
+        self.touched
+    }
+
+    /// Opens the blocks one after another, each is the parent of the next one. Skips those that are
+    /// open already.
+    pub async fn open(&mut self, path: &[&Block]) -> Result<(), Failure> {
+        let remaining = self.skip_open(path).await?;
+        for block in remaining {
+            let fail = |step: Option<&Step>, error| Failure {
+                step: step.cloned(),
+                block: Some(block.name.clone()),
+                error,
+            };
+            // It can depend on the settings of the GPU, e.g. on the fan mode
+            if self
+                .is_open(block)
+                .await
+                .map_err(|error| fail(None, error))?
+            {
+                continue;
+            }
+            let opens = Step::Expect(block.opens.clone());
+            for step in block.steps.iter().chain([&opens]) {
+                self.run_step(step, &mut Vec::new())
+                    .await
+                    .map_err(|error| fail(Some(step), error))?;
             }
         }
-        json!({ "ok": true, "files": files })
+        Ok(())
     }
 
-    async fn run_step(&self, step: &Step, files: &mut Vec<PathBuf>) -> anyhow::Result<()> {
+    /// Returns the blocks below the last one that is open.
+    async fn skip_open<'a, 'b>(&self, path: &'a [&'b Block]) -> anyhow::Result<&'a [&'b Block]> {
+        let tree = tree::read(&self.session).await?;
+        let find = |xpath: &str| atspi::evaluate_xpath_detailed(&tree, xpath);
+
+        let mut open = path.len();
+        while open > 0 && !find(&path[open - 1].opens)?.iter().any(is_showing) {
+            open -= 1;
+        }
+        let mut expected = find(&format!("{SIDEBAR}/ancestor::Window"))?;
+        for block in &path[..open] {
+            expected.extend(find(&format!("({})/ancestor-or-self::*", block.opens))?);
+        }
+        let windows = find("//Window | //Dialog | //AlertDialog")?;
+        if let Some(window) = windows.iter().find(|window| {
+            is_showing(window) && !expected.iter().any(|other| other.ref_ == window.ref_)
+        }) {
+            bail!(
+                "{} is in the way, close it or use `block`",
+                window.name.as_deref().unwrap_or("an unnamed window")
+            );
+        }
+        Ok(&path[open..])
+    }
+
+    async fn is_open(&self, block: &Block) -> anyhow::Result<bool> {
+        Ok(self.find(&block.opens).await?.iter().any(is_showing))
+    }
+
+    /// What helps to understand why a step failed.
+    pub async fn save_failure(&self) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        files.extend(self.screenshot("failure").await);
+        files.extend(self.tree("failure").await);
+        files
+    }
+
+    pub async fn run_step(&mut self, step: &Step, files: &mut Vec<PathBuf>) -> anyhow::Result<()> {
+        self.touched |= matches!(
+            step,
+            Step::Page(_) | Step::Click(_) | Step::Hover(_) | Step::Key(_) | Step::Type(_)
+        );
         match step {
             Step::Page(name) => self.open_page(name).await?,
+            Step::Block(_) | Step::Enter(_) => bail!("a block can't be opened inside of another"),
             Step::Click(target) => self.click(target).await?,
             Step::Hover(target) => {
                 self.move_pointer(self.position(target).await?).await?;
             }
             Step::Key(chord) => self.session.press_chord(chord).await?,
+            Step::Type(text) => self.session.type_text(text).await?,
             Step::Expect(xpath) => {
                 self.find_visible(xpath).await?;
             }
             Step::Gone(xpath) => {
-                self.session
-                    .locate(xpath)
-                    .wait_until(|matches| {
-                        !matches
-                            .iter()
-                            .any(|widget| widget.states.iter().any(|state| state == "showing"))
-                    })
+                self.wait_for(xpath, "none", |matches| !matches.iter().any(is_showing))
                     .await?;
             }
             Step::Wait(ms) => sleep(Duration::from_millis(*ms)).await,
@@ -224,15 +295,15 @@ impl App {
         let deadline = Instant::now() + STARTUP_TIMEOUT;
         loop {
             for dialog in STARTUP_DIALOGS {
-                let close = self
-                    .session
-                    .locate(dialog)
-                    .locate(".//Button[@name='Close']");
-                if close.count().await? > 0 {
-                    close.click().await?;
+                let close = format!("{dialog}//Button[@name='Close']");
+                if let Some(close) = self.find(&close).await?.first()
+                    && is_showing(close)
+                    && let Err(error) = self.act(close).await
+                {
+                    eprintln!("could not close {dialog}, it may be closing already: {error:#}");
                 }
             }
-            if self.session.locate(SIDEBAR).count().await? > 0 {
+            if !self.find(SIDEBAR).await?.is_empty() {
                 return Ok(());
             }
             if Instant::now() > deadline {
@@ -244,51 +315,95 @@ impl App {
     }
 
     async fn open_page(&self, name: &str) -> anyhow::Result<()> {
-        self.session
-            .locate(SIDEBAR)
-            .select_option(SelectBy::Label(name))
-            .await?;
-        self.session
-            .locate(&format!("{SIDEBAR}/*[@name='{name}' and @selected='true']"))
-            .wait_for_present()
+        let sidebar = self.find_visible(SIDEBAR).await?;
+        let pages: Vec<_> = self
+            .find(&format!("{SIDEBAR}/*"))
+            .await?
+            .into_iter()
+            .filter_map(|page| page.name)
+            .collect();
+        let index = pages
+            .iter()
+            .position(|page| page == name)
+            .with_context(|| format!("no page {name}, there are {}", pages.join(", ")))?;
+        let (bus, path) = &sidebar.ref_;
+        atspi::select_child_on(
+            tree::connection(&self.session)?,
+            SIDEBAR,
+            bus,
+            path,
+            index as i32,
+        )
+        .await?;
+        self.find_visible(&format!("{SIDEBAR}/*[@name='{name}' and @selected='true']"))
             .await?;
         Ok(())
     }
 
+    async fn find(&self, xpath: &str) -> anyhow::Result<Vec<ElementInfo>> {
+        let tree = tree::read(&self.session).await?;
+        Ok(atspi::evaluate_xpath_detailed(&tree, xpath)?)
+    }
+
     async fn find_visible(&self, xpath: &str) -> anyhow::Result<ElementInfo> {
-        let widget = self.session.locate(xpath);
-        let result = widget.wait_for_visible().await;
-        let mut matches = widget.inspect_all().await?;
-        if result.is_err() || matches.len() != 1 {
-            bail!(
-                "expected one visible widget, {} match {xpath}",
-                matches.len()
-            );
-        }
+        let mut matches = self
+            .wait_for(xpath, "one visible widget", |matches| {
+                matches.len() == 1 && is_showing(&matches[0])
+            })
+            .await?;
         Ok(matches.remove(0))
+    }
+
+    /// Returns the matches that ended the wait. Reading the tree once more while LACT rebuilds a
+    /// part of it could miss them.
+    async fn wait_for(
+        &self,
+        xpath: &str,
+        expected: &str,
+        is_expected: impl Fn(&[ElementInfo]) -> bool,
+    ) -> anyhow::Result<Vec<ElementInfo>> {
+        let deadline = Instant::now() + STEP_TIMEOUT;
+        loop {
+            let matches = self.find(xpath).await?;
+            if is_expected(&matches) {
+                return Ok(matches);
+            }
+            if Instant::now() > deadline {
+                bail!("expected {expected}, {} match {xpath}", matches.len());
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Clicks a control through AT-SPI, returns false if it does not support that.
+    async fn act(&self, widget: &ElementInfo) -> anyhow::Result<bool> {
+        let (bus, path) = &widget.ref_;
+        match atspi::try_do_action_on(tree::connection(&self.session)?, &widget.role, bus, path)
+            .await?
+        {
+            ActionOutcome::Performed => Ok(true),
+            ActionOutcome::Refused => bail!("the widget refused to be clicked"),
+            ActionOutcome::NotSupported => Ok(false),
+        }
     }
 
     async fn click(&self, target: &Target) -> anyhow::Result<()> {
         if let Target::XPath(xpath) = target {
-            let widget = self.find_visible(xpath).await?;
-            self.session
-                .locate(xpath)
-                .wait_for_enabled()
-                .await
-                .context("the widget is disabled")?;
+            // GTK misplaces the popover of a button that is out of view
+            self.scroll_into_view(xpath).await?;
+            let mut matches = self
+                .wait_for(xpath, "one visible and enabled widget", |matches| {
+                    matches.len() == 1
+                        && is_showing(&matches[0])
+                        && has_state(&matches[0], "sensitive")
+                })
+                .await?;
+            let widget = matches.remove(0);
             if CONTROL_ROLES.contains(&widget.role.as_str()) {
-                let connection = self
-                    .session
-                    .a11y_connection
-                    .as_ref()
-                    .context("the session has no accessibility connection")?;
                 // An open tooltip would keep the control from opening a popover
                 self.move_pointer(IDLE_POSITION).await?;
-                let (bus, path) = &widget.ref_;
-                match atspi::try_do_action_on(connection, xpath, bus, path).await? {
-                    ActionOutcome::Performed => return Ok(()),
-                    ActionOutcome::Refused => bail!("the widget refused to be clicked"),
-                    ActionOutcome::NotSupported => (),
+                if self.act(&widget).await? {
+                    return Ok(());
                 }
             }
         }
@@ -302,12 +417,12 @@ impl App {
         Ok(())
     }
 
-    /// The window is maximized, so window coordinates are screen coordinates.
     async fn position(&self, target: &Target) -> anyhow::Result<[f64; 2]> {
         let xpath = match target {
             Target::Point(point) => return Ok(*point),
             Target::XPath(xpath) => xpath,
         };
+        self.scroll_into_view(xpath).await?;
         let bounds = self
             .find_visible(xpath)
             .await?
@@ -319,12 +434,8 @@ impl App {
         // GTK leaves the padding of the parent widgets out of the reported positions. It matters
         // for list rows, where it is the space around their only child.
         let row = format!("({xpath})/ancestor::ListItem[count(*)=1]");
-        let rows = self.session.locate(&row).inspect_all().await?;
-        let contents = self
-            .session
-            .locate(&format!("{row}/*"))
-            .inspect_all()
-            .await?;
+        let rows = self.find(&row).await?;
+        let contents = self.find(&format!("{row}/*")).await?;
         for (row, content) in rows.iter().zip(&contents) {
             if let (Some(row), Some(content)) = (row.bounds, content.bounds) {
                 x += f64::from(row.width - content.width) / 2.0;
@@ -332,12 +443,97 @@ impl App {
             }
         }
 
+        let [left, top] = self.window_origin(xpath).await?;
+        x += left;
+        y += top;
+
         let (width, height) = self.size;
         ensure!(
             (0.0..f64::from(width)).contains(&x) && (0.0..f64::from(height)).contains(&y),
             "the widget is outside of the window at {x}, {y}, use a larger --size"
         );
         Ok([x, y])
+    }
+
+    /// Widget positions are relative to the window. The main window fills the screen, and the
+    /// compositor centers the smaller ones.
+    async fn window_origin(&self, xpath: &str) -> anyhow::Result<[f64; 2]> {
+        let window = self
+            .find_visible(&format!("({xpath})/ancestor-or-self::Window"))
+            .await?
+            .bounds
+            .context("the window has no size")?;
+        let (width, height) = self.size;
+        Ok([
+            (f64::from(width) - f64::from(window.width)) / 2.0,
+            (f64::from(height) - f64::from(window.height)) / 2.0,
+        ])
+    }
+
+    /// Uses the mouse wheel, because GTK does not support scrolling through AT-SPI.
+    async fn scroll_into_view(&self, xpath: &str) -> anyhow::Result<()> {
+        // Popovers are inside of their expanded button, and don't scroll with the page
+        let area = format!(
+            "({xpath})/ancestor::*[@expanded='true' or ScrollBar[@showing='true']][1][ScrollBar]"
+        );
+        let mut y = self.center_y(xpath).await?;
+        let mut direction = None;
+        loop {
+            let areas = self.find(&area).await?;
+            let Some(area) = areas.first().and_then(|area| area.bounds) else {
+                return Ok(());
+            };
+            let margin = SCROLL_MARGIN.min(area.height / 4);
+            let distance = if y > area.y + area.height - margin {
+                y - (area.y + area.height - margin)
+            } else if y < area.y + margin {
+                y - (area.y + margin)
+            } else {
+                return Ok(());
+            };
+            // One step can be larger than a small area
+            if direction.is_some_and(|direction| direction != distance.signum()) {
+                return Ok(());
+            }
+            direction = Some(distance.signum());
+            // The distance that GTK scrolls with one step
+            let step = f64::from(area.height).powf(2.0 / 3.0);
+            let steps = (f64::from(distance) / step) as i32;
+
+            // The edge of the area, because sliders would react to the wheel
+            let [left, top] = self.window_origin(xpath).await?;
+            self.move_pointer([
+                left + f64::from(area.x) + 5.0,
+                top + f64::from(area.center_y()),
+            ])
+            .await?;
+            self.session
+                .pointer_axis_discrete(
+                    PointerAxis::Vertical,
+                    if steps == 0 { distance.signum() } else { steps },
+                )
+                .await?;
+
+            let deadline = Instant::now() + SCROLL_TIMEOUT;
+            let previous_y = y;
+            while y == previous_y {
+                if Instant::now() > deadline {
+                    // The end of the area
+                    return Ok(());
+                }
+                sleep(Duration::from_millis(50)).await;
+                y = self.center_y(xpath).await?;
+            }
+        }
+    }
+
+    async fn center_y(&self, xpath: &str) -> anyhow::Result<i32> {
+        Ok(self
+            .find_visible(xpath)
+            .await?
+            .bounds
+            .context("the widget has no position")?
+            .center_y())
     }
 
     /// The compositor ignores a click unless the pointer has already moved over the window.
@@ -366,7 +562,7 @@ impl App {
     }
 
     async fn tree(&self, name: &str) -> anyhow::Result<PathBuf> {
-        let tree = self.session.dump_tree().await?;
+        let tree = tree::read(&self.session).await?;
         self.save(&format!("{name}.xml"), tree.as_bytes())
     }
 
@@ -376,6 +572,22 @@ impl App {
             .with_context(|| format!("could not write {}", path.display()))?;
         Ok(path)
     }
+}
+
+async fn kill(session: Arc<Session>) -> anyhow::Result<()> {
+    Arc::into_inner(session)
+        .context("the session is still in use")?
+        .kill()
+        .await
+        .context("could not stop LACT")
+}
+
+fn is_showing(widget: &ElementInfo) -> bool {
+    has_state(widget, "showing")
+}
+
+fn has_state(widget: &ElementInfo, name: &str) -> bool {
+    widget.states.iter().any(|state| state == name)
 }
 
 /// Applying settings writes to the fixture, which should not modify the checkout.
