@@ -2,23 +2,23 @@
 name = "lact-ui-testing"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.101"
 
 [dependencies]
 anyhow = "1"
-clap = { version = "4", features = ["derive"] }
-schemars = "1"
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+futures-core = "0.3"
 serde = { version = "1", features = ["derive"] }
 # The GUI depends on the order of keys in the responses
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_norway = "0.9"
-tokio = { version = "1", features = ["full"] }
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-waydriver = "=0.3.10"
-waydriver-capture-mutter = "=0.3.10"
-waydriver-compositor-mutter = "=0.3.10"
-waydriver-input-mutter = "=0.3.10"
-zbus = "5"
+sxd-document = "0.3"
+sxd-xpath = "0.4"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "process", "signal", "sync", "time"] }
+zbus = { version = "6", default-features = false, features = ["tokio"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
 
 # Reading the accessibility tree is several times slower without it
 [profile.dev.package."*"]

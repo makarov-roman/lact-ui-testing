@@ -1,14 +1,36 @@
 use std::fmt::{self, Write};
 
 use anyhow::{Context, bail};
-use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use serde_json::Value;
 
-/// The doc comments are printed by `lact-ui-testing steps`.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-pub enum Step {
+macro_rules! steps {
+    ($(
+        #[doc = $doc:literal]
+        $variant:ident($(#[$meta:meta])* $ty:ty),
+    )*) => {
+        /// The doc comments are printed by `lact-ui-testing steps`.
+        #[derive(Debug, Clone, Serialize, Deserialize)]
+        #[serde(rename_all = "kebab-case")]
+        pub enum Step {
+            $(
+                #[doc = $doc]
+                $variant($(#[$meta])* $ty),
+            )*
+        }
+
+        pub fn help() -> String {
+            let mut help = String::new();
+            $(
+                let name = stringify!($variant).to_lowercase();
+                writeln!(help, "{name:<12}{}", $doc.trim()).expect("writing to a string cannot fail");
+            )*
+            help
+        }
+    };
+}
+
+steps! {
     /// Open a sidebar page: `page: Overclocking`
     Page(String),
     /// Open a place from `lact-ui-testing blocks`, starting with a fresh UI: `block: fan-curve`
@@ -39,7 +61,7 @@ pub enum Step {
     Tree(String),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Target {
     Point([f64; 2]),
@@ -88,20 +110,4 @@ pub fn parse(sources: &[String]) -> anyhow::Result<Vec<Step>> {
         }
     }
     Ok(steps)
-}
-
-pub fn help() -> String {
-    let schema = schema_for!(Step);
-    let mut help = String::new();
-    for step in schema
-        .get("oneOf")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let name = step["required"][0].as_str().unwrap_or_default();
-        let description = step["description"].as_str().unwrap_or_default();
-        writeln!(help, "{name:<12}{description}").expect("writing to a string cannot fail");
-    }
-    help
 }

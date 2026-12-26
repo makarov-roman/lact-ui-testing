@@ -12,8 +12,8 @@ use tokio::{
     process::{Child, Command},
     time::timeout,
 };
-use waydriver::{CaptureBackend, PipeWireStream};
-use waydriver_capture_mutter::MutterCapture;
+
+use crate::mutter::{Mutter, Stream};
 
 /// How much a block of 8x8 pixels has to differ. The compression alone causes small differences.
 const CHANGE_THRESHOLD: u32 = 256;
@@ -25,7 +25,7 @@ const LABEL_HEIGHT: u32 = 28;
 pub struct Recording {
     video: PathBuf,
     size: (u32, u32),
-    stream: PipeWireStream,
+    stream: Stream,
     recorder: Child,
     /// Which step ran, and when. The first one is the beginning of the video.
     steps: Vec<(Instant, String)>,
@@ -33,16 +33,12 @@ pub struct Recording {
 
 impl Recording {
     /// The video begins when the screen changes for the first time, see `has_begun`.
-    pub async fn start(
-        capture: &MutterCapture,
-        video: PathBuf,
-        size: (u32, u32),
-    ) -> anyhow::Result<Self> {
+    pub async fn start(mutter: &Mutter, video: PathBuf, size: (u32, u32)) -> anyhow::Result<Self> {
         if video.exists() {
             std::fs::remove_file(&video)?;
         }
-        let stream = capture.start_recording_stream().await?;
-        match spawn_recorder(&stream, &capture.pipewire_socket(), &video) {
+        let stream = mutter.start_recording_stream().await?;
+        match spawn_recorder(&stream, mutter.runtime_dir(), &video) {
             Ok(recorder) => Ok(Self {
                 video,
                 size,
@@ -51,7 +47,7 @@ impl Recording {
                 steps: Vec::new(),
             }),
             Err(error) => {
-                capture.stop_recording_stream(stream).await?;
+                mutter.stop_stream(stream).await;
                 Err(error)
             }
         }
@@ -73,13 +69,9 @@ impl Recording {
     }
 
     /// Adds the video and its overview to the files.
-    pub async fn finish(
-        mut self,
-        capture: &MutterCapture,
-        files: &mut Vec<PathBuf>,
-    ) -> anyhow::Result<()> {
+    pub async fn finish(mut self, mutter: &Mutter, files: &mut Vec<PathBuf>) -> anyhow::Result<()> {
         let stopped = stop_recorder(&mut self.recorder).await;
-        capture.stop_recording_stream(self.stream).await?;
+        mutter.stop_stream(self.stream).await;
         stopped?;
         files.push(self.video.clone());
 
@@ -93,15 +85,12 @@ impl Recording {
         Ok(())
     }
 
-    pub async fn cancel(self, capture: &MutterCapture) -> anyhow::Result<()> {
-        capture.stop_recording_stream(self.stream).await?;
-        Ok(())
+    pub async fn cancel(self, mutter: &Mutter) {
+        mutter.stop_stream(self.stream).await;
     }
 }
 
-/// Not the one of waydriver, because its constant frame rate shows a change too early if nothing
-/// happened before.
-fn spawn_recorder(stream: &PipeWireStream, socket: &Path, video: &Path) -> anyhow::Result<Child> {
+fn spawn_recorder(stream: &Stream, runtime_dir: &Path, video: &Path) -> anyhow::Result<Child> {
     Command::new("gst-launch-1.0")
         .args(["--quiet", "--eos-on-shutdown", "pipewiresrc"])
         .arg(format!("path={}", stream.node_id))
@@ -119,10 +108,7 @@ fn spawn_recorder(stream: &PipeWireStream, socket: &Path, video: &Path) -> anyho
         // The size of the file shows that the recording has begun
         .arg("buffer-mode=unbuffered")
         .arg(format!("location={}", video.display()))
-        .env(
-            "PIPEWIRE_RUNTIME_DIR",
-            socket.parent().context("no runtime directory")?,
-        )
+        .env("PIPEWIRE_RUNTIME_DIR", runtime_dir)
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .spawn()
@@ -203,5 +189,13 @@ async fn overview(
         "ffmpeg failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    Ok((1..).map(page).take_while(|page| page.exists()).collect())
+    let mut pages = Vec::new();
+    for number in 1.. {
+        let path = page(number);
+        if !path.exists() {
+            break;
+        }
+        pages.push(path);
+    }
+    Ok(pages)
 }

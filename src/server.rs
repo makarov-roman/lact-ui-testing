@@ -83,7 +83,12 @@ pub async fn serve(dir: &Path) -> anyhow::Result<()> {
 pub async fn send(dir: &Path, request: &Request) -> anyhow::Result<Value> {
     let stream = UnixStream::connect(dir.join(SOCKET))
         .await
-        .with_context(|| format!("no running session in {}", dir.display()))?;
+        .with_context(|| {
+            format!(
+                "no running session in {} (see `lact-ui-testing list`)",
+                dir.display()
+            )
+        })?;
     let mut stream = BufReader::new(stream);
     let request = serde_json::to_string(request)?;
     stream.write_all(format!("{request}\n").as_bytes()).await?;

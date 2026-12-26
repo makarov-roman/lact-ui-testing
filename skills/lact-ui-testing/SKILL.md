@@ -9,7 +9,7 @@ description: Drive the LACT GUI headlessly to check UI changes. Click through it
 cargo build -p lact
 lact-ui-testing start --snapshot amd/rx7800xt 'page: Overclocking' 'screenshot: oc'
 lact-ui-testing do <session> "click: //Label[@name='Extra Clocks']" 'screenshot: popover'
-lact-ui-testing restart <session>   # after a rebuild, also resets the stats
+lact-ui-testing restart <session>   # after a rebuild; also resets stats, applied settings and profiles
 lact-ui-testing stop <session>
 ```
 
@@ -26,7 +26,7 @@ lact-ui-testing start --snapshot amd/rx6900xt 'block: fan-curve' 'screenshot: cu
 - `block` works from any state. It relaunches LACT if anything was clicked before, and walks down from the main window. Changed `stats` are kept, but settings are not, and with `--daemon` that includes applied ones and profiles.
 - `enter` continues from what is open and keeps everything. Use it to go one level deeper, or to test a dialog with settings you just changed.
 
-If you add or move a part of the UI, describe it in your own file and pass it with `--blocks`. It is read again for every command, so you can edit it while the session is open. A block with an existing name replaces that one, and those below it keep working.
+If you add or move a part of the UI, describe it in your own file and pass it with `--blocks` at `start`. It is read again for every command, so you can edit it while the session is open. A block with an existing name replaces that one, and those below it keep working.
 
 ```yaml
 blocks:
@@ -58,17 +58,20 @@ lact-ui-testing do <session> 'record: popover' "click: //Label[@name='Extra Cloc
 - `--snapshot` replays `lact-daemon/src/tests/snapshots`. Use it for most checks, it works with any build. It can't apply settings. `nvidia/rtx4080` has no NVML data and opens an error dialog.
 - `--daemon` runs the real daemon on a copy of `tests/snapshots/<name>`. Use it to check Apply, profiles or changes in lact-daemon.
   - Snapshots with an `info.json` need `cargo build -p lact --features mock`. The others work with any build.
-  - Compare `<session dir>/sysfs` with the snapshot to see what Apply wrote. The written files are no longer valid sysfs, so clocks disappear from the UI afterwards.
+  - Applying settings opens a "Confirm Settings" dialog that reverts after 5 seconds unless confirmed: `click: //AlertDialog//Button[@name='Confirm']`, `gone: //AlertDialog`.
+  - Compare `<session dir>/sysfs` with the snapshot to see what Apply wrote (creating a profile writes sysfs too). The written files are no longer valid sysfs, so clocks disappear from the UI afterwards.
   - NVIDIA snapshots need an `info.json`, always report the same stats, and can't apply settings.
   - A few values still come from this machine, e.g. the displays, processes and the kernel version.
-- The `stats` step changes values while LACT runs, with both of them.
+- The `stats` step changes values while LACT runs, with both of them. Keys come from the `"stats"` section of the snapshot; `null` only removes optional fields.
 - `--live` changes the real GPU. Only use it when the user asks for it.
 
 ## Selectors
 
 - XPath over the accessibility tree. Save it with `tree` and grep for names instead of reading the whole file.
-- A selector has to match exactly one widget. Names repeat, e.g. `Default` is a profile and a reset button.
-- Click by XPath, not by the `bbox` from the tree. GTK leaves out the padding, so those positions are off.
+- A selector has to match exactly one widget. Names repeat (e.g. `Default` is a profile and a reset button); scope with `//Window[@name='...']` or a parent label like `//ListItem[.//Label[@name='Power Limit']]//SpinButton`.
+- Dropdown items have unnamed `ListItem`s — match their label instead (e.g. `//Label[@name='Curve']`).
+- `hover` needs a short `wait` (around `wait: 800`) before a tooltip appears in a screenshot.
+- Click by XPath, not by the `bbox` from the tree. GTK leaves out the padding, so those positions are off. There is no `drag` step.
 - Clicking and hovering scrolls to the widget first. Long lists only contain the visible rows, use their search box to reach the others.
 
 A failed step saves `failure.png`, `failure.xml`, `lact.log` and, with `--daemon`, `daemon.log`, and the session stays open. If LACT crashed, the panic is in `lact.log`, and `restart` or `block` brings it back.
