@@ -1,0 +1,75 @@
+use std::fmt::Write;
+
+use anyhow::{Context, bail};
+use schemars::{JsonSchema, schema_for};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The doc comments are printed by `lact-ui steps`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Step {
+    /// Open a sidebar page: `page: Overclocking`
+    Page(String),
+    /// Click a widget or a point: `click: //Button[@name='Default']`, `click: [530, 217]`
+    Click(Target),
+    /// Move the pointer, e.g. to show a tooltip: `hover: //Label[@name='Throttling']`
+    Hover(Target),
+    /// Press a key or a chord: `key: Escape`, `key: Ctrl+comma`
+    Key(String),
+    /// Wait until exactly one matching widget is visible: `expect: //Label[@name='SOCCLK']`
+    Expect(String),
+    /// Wait until nothing matching is visible: `gone: //Dialog`
+    Gone(String),
+    /// Sleep for some milliseconds: `wait: 500`
+    Wait(u64),
+    /// Save a PNG of the window: `screenshot: popover`
+    Screenshot(String),
+    /// Save the accessibility tree as XML, to find selectors: `tree: popover`
+    Tree(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Target {
+    Point([f64; 2]),
+    XPath(String),
+}
+
+/// Parses YAML documents that contain either one step or a list of them.
+#[expect(dead_code, reason = "used by the session commands")]
+pub fn parse(sources: &[String]) -> anyhow::Result<Vec<Step>> {
+    let mut steps = Vec::new();
+    for source in sources {
+        let value: Value =
+            serde_norway::from_str(source).with_context(|| format!("invalid YAML: {source}"))?;
+        let values = match value {
+            Value::Array(values) => values,
+            value @ Value::Object(_) => vec![value],
+            _ => bail!("expected a step like `page: Overclocking`, got: {source}"),
+        };
+        for value in values {
+            let text = value.to_string();
+            steps.push(
+                serde_json::from_value(value).with_context(|| format!("invalid step {text}"))?,
+            );
+        }
+    }
+    Ok(steps)
+}
+
+pub fn help() -> String {
+    let schema = schema_for!(Step);
+    let mut help = String::new();
+    for step in schema
+        .get("oneOf")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let name = step["required"][0].as_str().unwrap_or_default();
+        let description = step["description"].as_str().unwrap_or_default();
+        writeln!(help, "{name:<12}{description}").expect("writing to a string cannot fail");
+    }
+    help
+}
