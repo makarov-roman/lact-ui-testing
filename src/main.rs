@@ -50,6 +50,16 @@ enum Cli {
         /// Steps as YAML, `-` reads them from stdin. See `lact-ui-testing steps`.
         steps: Vec<String>,
     },
+    /// Open LACT, run steps, and close the session. Its files are kept.
+    Run {
+        #[command(flatten)]
+        source: SourceArgs,
+        #[command(flatten)]
+        args: AppArgs,
+        /// Steps as YAML, `-` reads them from stdin. See `lact-ui-testing steps`.
+        #[arg(required = true)]
+        steps: Vec<String>,
+    },
     /// Run steps in an open session, stopping at the first one that fails.
     Do {
         session: String,
@@ -228,6 +238,11 @@ async fn run(cli: Cli) -> anyhow::Result<Value> {
             output["session"] = json!(id);
             Ok(output)
         }
+        Cli::Run {
+            source,
+            args,
+            steps,
+        } => run_once(&Options::new(source.into(), args)?, read_steps(steps)?).await,
         Cli::Do { session, steps } => {
             server::send(&session_dir(&session)?, &Request::Do(read_steps(steps)?)).await
         }

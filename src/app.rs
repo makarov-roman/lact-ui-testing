@@ -19,7 +19,7 @@ use crate::{
     DAEMON_LOG, LOG, Options, Source,
     blocks::Block,
     daemon::Daemon,
-    mutter::{Mutter, WAYLAND_DISPLAY},
+    mutter::{MouseButton, Mutter, WAYLAND_DISPLAY},
     proxy::{Backend, Proxy, StatsChanges},
     snapshot,
     step::{Step, Target},
@@ -53,6 +53,7 @@ const SCROLL_TIMEOUT: Duration = Duration::from_secs(1);
 const STATS_POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// Time for the UI to render the result of the previous step
 const RENDER_DELAY: Duration = Duration::from_millis(250);
+const DRAG_STEPS: u16 = 20;
 
 pub struct Failure {
     pub step: Option<Step>,
@@ -284,7 +285,13 @@ impl App {
     pub async fn run_step(&mut self, step: &Step, files: &mut Vec<PathBuf>) -> anyhow::Result<()> {
         self.touched |= matches!(
             step,
-            Step::Page(_) | Step::Click(_) | Step::Hover(_) | Step::Key(_) | Step::Type(_)
+            Step::Page(_)
+                | Step::Click(_)
+                | Step::Rclick(_)
+                | Step::Drag(_)
+                | Step::Hover(_)
+                | Step::Key(_)
+                | Step::Type(_)
         );
         if let Some(recording) = &mut self.recording {
             recording.add_step(step.to_string());
@@ -297,7 +304,13 @@ impl App {
             }
             Step::Block(_) | Step::Enter(_) => bail!("a block can't be opened inside of another"),
             Step::Click(target) => self.click(target).await?,
+            Step::Rclick(target) => {
+                self.scroll_target(target).await?;
+                self.pointer_click(target, MouseButton::Right).await?;
+            }
+            Step::Drag([from, to]) => self.drag(from, to).await?,
             Step::Hover(target) => {
+                self.scroll_target(target).await?;
                 self.move_pointer(self.position(target).await?).await?;
             }
             Step::Key(chord) => self.mutter.press_chord(chord).await?,
@@ -461,11 +474,43 @@ impl App {
             }
         }
 
-        self.move_pointer(self.position(target).await?).await?;
-        self.mutter.pointer_button(true).await?;
-        sleep(Duration::from_millis(50)).await;
-        self.mutter.pointer_button(false).await?;
+        self.pointer_click(target, MouseButton::Left).await
+    }
+
+    async fn scroll_target(&self, target: &Target) -> anyhow::Result<()> {
+        if let Target::XPath(xpath) = target {
+            self.scroll_into_view(xpath).await?;
+        }
         Ok(())
+    }
+
+    async fn pointer_click(&self, target: &Target, button: MouseButton) -> anyhow::Result<()> {
+        self.move_pointer(self.position(target).await?).await?;
+        self.mutter.pointer_button(button, true).await?;
+        sleep(Duration::from_millis(50)).await;
+        self.mutter.pointer_button(button, false).await
+    }
+
+    async fn drag(&self, from: &Target, to: &Target) -> anyhow::Result<()> {
+        let [x1, y1] = self.position(from).await?;
+        let [x2, y2] = self.position(to).await?;
+        self.move_pointer([x1, y1]).await?;
+        self.mutter.pointer_button(MouseButton::Left, true).await?;
+        sleep(Duration::from_millis(50)).await;
+        let result: anyhow::Result<()> = async {
+            for step in 1..=DRAG_STEPS {
+                let t = f64::from(step) / f64::from(DRAG_STEPS);
+                self.mutter
+                    .pointer_motion_absolute(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
+                    .await?;
+                sleep(Duration::from_millis(20)).await;
+            }
+            Ok(())
+        }
+        .await;
+        let release = self.mutter.pointer_button(MouseButton::Left, false).await;
+        result?;
+        release
     }
 
     async fn position(&self, target: &Target) -> anyhow::Result<[f64; 2]> {
@@ -473,7 +518,6 @@ impl App {
             Target::Point(point) => return Ok(*point),
             Target::XPath(xpath) => xpath,
         };
-        self.scroll_into_view(xpath).await?;
         let (xml, matches) = self
             .wait_for(xpath, "one visible widget", |matches| {
                 matches.len() == 1 && matches[0].showing

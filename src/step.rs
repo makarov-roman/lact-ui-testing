@@ -39,6 +39,10 @@ steps! {
     Enter(String),
     /// Click a widget or a point: `click: //Button[@name='Default']`, `click: [530, 217]`
     Click(Target),
+    /// Right-click a widget or a point: `rclick: [530, 217]`
+    Rclick(Target),
+    /// Drag between two visible widgets or points: `drag: [[530, 217], [530, 300]]`
+    Drag([Target; 2]),
     /// Move the pointer, e.g. to show a tooltip: `hover: //Label[@name='Throttling']`
     Hover(Target),
     /// Press a key or a chord: `key: Escape`, `key: Ctrl+comma`
@@ -95,8 +99,8 @@ fn text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> 
 pub fn parse(sources: &[String]) -> anyhow::Result<Vec<Step>> {
     let mut steps = Vec::new();
     for source in sources {
-        let value: Value =
-            serde_norway::from_str(source).with_context(|| format!("invalid YAML: {source}"))?;
+        let value: Value = serde_norway::from_str(source)
+            .with_context(|| format!("invalid YAML (quote values that contain `: `): {source}"))?;
         let values = match value {
             Value::Array(values) => values,
             value @ Value::Object(_) => vec![value],

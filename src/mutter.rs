@@ -24,9 +24,16 @@ use zbus::{
 
 pub const WAYLAND_DISPLAY: &str = "wayland-0";
 const BTN_LEFT: i32 = 272;
+const BTN_RIGHT: i32 = 273;
 const SHIFT_L: u32 = 0xffe1;
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
 const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy)]
+pub enum MouseButton {
+    Left,
+    Right,
+}
 
 pub struct Stream {
     pub node_id: u32,
@@ -229,8 +236,12 @@ impl Mutter {
             .await
     }
 
-    pub async fn pointer_button(&self, pressed: bool) -> anyhow::Result<()> {
-        self.call_rd("NotifyPointerButton", &(BTN_LEFT, pressed))
+    pub async fn pointer_button(&self, button: MouseButton, pressed: bool) -> anyhow::Result<()> {
+        let code = match button {
+            MouseButton::Left => BTN_LEFT,
+            MouseButton::Right => BTN_RIGHT,
+        };
+        self.call_rd("NotifyPointerButton", &(code, pressed))
             .await?;
         if !pressed {
             sleep(Duration::from_millis(30)).await;

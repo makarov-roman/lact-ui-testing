@@ -116,6 +116,13 @@ blocks:
       - page: Overclocking
     opens: //ListItem[@name='Overclocking' and @selected='true']
 
+  - name: extra-clocks
+    parent: overclocking
+    description: Popover with the extra clocks, only some GPUs report them
+    steps:
+      - click: //Label[@name='Extra Clocks']
+    opens: //GridCell[starts-with(@name, 'Extra Clocks')]//Image/following-sibling::Generic//Label
+
   - name: power-states
     parent: overclocking
     description: Power states of the core clock, AMD only

@@ -10,7 +10,7 @@ The blocks are in `blocks.yaml` of the lact-ui-testing repo. This skill is in th
 3. Repair the ones that failed. `block` in the output is where it went wrong, which can be a parent. The `failure.xml` of the session has the new names. If master no longer has that part of the UI, remove the block.
 4. Look for new dialogs, windows and popovers in `git diff <lact_commit>..<master> -- lact-gui`, where `lact_commit` is from `blocks.yaml`. Add them below the block they open from.
 5. Run the check again and look at the screenshots. A block can pass and still show the wrong thing.
-6. Set `lact_commit` to the commit you checked, remove the worktree, and report what changed. Commit when asked. `cargo install --path .` makes the new blocks available, because they are compiled in.
+6. Set `lact_commit` to the commit you checked, update the list of block names in the `lact-ui-testing` skill, remove the worktree, and report what changed. Commit when asked. `cargo install --path .` makes the new blocks available, because they are compiled in.
 
 ## Writing blocks
 
