@@ -133,7 +133,7 @@ struct SourceArgs {
     /// Replay a daemon test snapshot, e.g. `amd/rx7800xt`. Settings can't be applied.
     #[arg(long)]
     snapshot: Option<String>,
-    /// Run the daemon on the sysfs files of a snapshot, e.g. `amd/rx7800xt`.
+    /// Run the daemon on the sysfs files of a snapshot, e.g. `amd/rx7900xtx`.
     #[arg(long, value_name = "SNAPSHOT")]
     daemon: Option<String>,
     /// Use the daemon of this machine. Applying settings changes the real GPU!

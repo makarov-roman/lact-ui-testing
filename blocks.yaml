@@ -2,7 +2,7 @@
 # `opens` is visible exactly when the block is open. `source` is inherited from the parent.
 
 # Quoted, because some hashes look like numbers
-lact_commit: '427ea5d5'
+lact_commit: '3571bb80'
 blocks:
   - name: app-menu
     description: Main menu
@@ -49,7 +49,7 @@ blocks:
   - name: custom-profile
     parent: new-profile
     description: Creates and selects the profile `Gaming`, not with --snapshot
-    source: { daemon: amd/rx7800xt }
+    source: { daemon: amd/rx7900xtx }
     steps:
       - click: //Dialog//TextBox
       - type: Gaming
@@ -96,7 +96,7 @@ blocks:
 
   - name: cache
     parent: hardware-info
-    description: Popover with the caches, only iGPUs report them
+    description: Popover with the caches, only some GPUs report them
     source: { snapshot: amd/strixpoint }
     steps:
       - click: //Label[@name='Cache Information']
@@ -136,6 +136,25 @@ blocks:
     steps:
       - click: //Label[@name='Power Profile Mode']/following-sibling::Button[last()]/ToggleButton
     opens: //Label[@name='Power Profile Mode']/following-sibling::Button[last()][@expanded='true']
+
+  - name: vf-curve
+    parent: overclocking
+    description: Voltage-frequency curve editor window, NVIDIA only
+    source: { snapshot: nvidia/rtx4080 }
+    steps:
+      - click: //Button[@name='VF Curve Editor']
+    opens: //Window[@name='VF Curve Editor']
+
+  - name: clock-domains
+    parent: overclocking
+    description: Additional clock domains section, NVIDIA only
+    source: { snapshot: nvidia/rtx4080 }
+    steps:
+      - key: Ctrl+comma
+      - click: //Dialog[@name='Preferences']//Switch[@name='Additional NVIDIA clock domains']//Switch
+      - key: Escape
+      - gone: //Dialog[@name='Preferences']
+    opens: //Label[@name='Clock Domains']
 
   - name: thermals
     description: Thermals page

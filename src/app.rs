@@ -360,7 +360,24 @@ impl App {
         let deadline = Instant::now() + STARTUP_TIMEOUT;
         loop {
             self.ensure_running().await?;
-            let xml = self.tree.read().await?;
+            // Startup can block the GTK main loop for a few seconds (e.g. Vulkan/wgpu init)
+            let xml = match self.tree.read().await {
+                Ok(xml) => xml,
+                Err(error) => {
+                    self.ensure_running().await?;
+                    if Instant::now() < deadline {
+                        sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                    if let Ok(screenshot) = self.screenshot("failure").await {
+                        return Err(error.context(format!(
+                            "the main window did not open, see {}",
+                            screenshot.display()
+                        )));
+                    }
+                    return Err(error);
+                }
+            };
             for dialog in STARTUP_DIALOGS {
                 if let Some(close) =
                     tree::query(&xml, &format!("{dialog}//Button[@name='Close']"))?.first()
@@ -373,7 +390,7 @@ impl App {
             if !tree::query(&xml, SIDEBAR)?.is_empty() {
                 return Ok(());
             }
-            if Instant::now() > deadline {
+            if Instant::now() >= deadline {
                 let screenshot = self.screenshot("failure").await?;
                 bail!("the main window did not open, see {}", screenshot.display());
             }

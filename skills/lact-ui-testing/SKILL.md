@@ -27,7 +27,7 @@ app-menu > service-setup
 preferences > amd-overclocking
 profiles > new-profile > custom-profile > profile-menu > rename-profile, profile-rules
 hardware-info > hardware-ip, cache, detached-page
-overclocking > extra-clocks, power-states, power-profile-mode
+overclocking > extra-clocks, power-states, power-profile-mode, vf-curve, clock-domains
 thermals > fan-curve-mode > fan-curve
 software-info > vulkan-features, vulkan-extensions
 display-info
@@ -73,9 +73,9 @@ lact-ui-testing do <session> 'record: popover' "click: //Label[@name='Extra Cloc
 
 ## Data source
 
-- `--snapshot` replays `lact-daemon/src/tests/snapshots` (`amd/rx7800xt` is `lact_daemon__tests__amd__rx7800xt.snap`). Use it for most checks, it works with any build. It can't apply settings. `nvidia/rtx4080` has no NVML data and opens an error dialog.
+- `--snapshot` replays `lact-daemon/src/tests/snapshots` (`amd/rx7800xt` is `lact_daemon__tests__amd__rx7800xt.snap`). Use it for most checks, it works with any build. It can't apply settings.
 - `--daemon` runs the real daemon on a copy of `tests/snapshots/<name>`. Use it to check Apply, profiles or changes in lact-daemon.
-  - Snapshots with an `info.json` need `cargo build -p lact --features mock`. The others work with any build.
+  - Snapshots with an `info.json` (e.g. `amd/rx7900xtx`, and all Intel and NVIDIA snapshots) need `cargo build -p lact --features mock`. Most AMD snapshots without `info.json` fail to start the daemon on LACT master.
   - Applying settings opens a "Confirm Settings" dialog that reverts after 5 seconds unless confirmed: `click: //AlertDialog//Button[@name='Confirm']`, `gone: //AlertDialog`.
   - Compare `<session dir>/sysfs` with the snapshot to see what Apply wrote (creating a profile writes sysfs too). The written files are no longer valid sysfs, so clocks disappear from the UI afterwards.
   - NVIDIA snapshots need an `info.json`, always report the same stats, and can't apply settings.
